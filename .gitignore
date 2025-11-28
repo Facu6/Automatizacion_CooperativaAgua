@@ -1,0 +1,7 @@
+ARCA/
+Claves/
+.env
+app/Logs/
+app/__pycache__/
+Scripts/__pycache__/
+Scripts/Logs/
