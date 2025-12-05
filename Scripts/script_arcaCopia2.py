@@ -17,6 +17,11 @@ import gspread
 import logging
 import re
 import calendar
+import sys
+import ssl
+
+from urllib3 import poolmanager
+from requests.adapters import HTTPAdapter
 from decimal import Decimal, InvalidOperation
 from dotenv import load_dotenv                                      
 from typing import Dict, List, Optional, Any
@@ -24,6 +29,11 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from google.oauth2 import service_account
 from google.auth.transport.requests import AuthorizedSession
+
+
+load_dotenv()
+sys.path.append('/opt/project/app')
+from notificacionError import notificate_error                    # Función para notificar alerta de error a gmail "automatizar.clientes@gmail.com"
 
 
 
@@ -50,8 +60,8 @@ BASE_DIR.mkdir(parents=True, exist_ok=True)
 #TA_PATH  = Path("/home/facu/Proyecto Coop. San Pablo/deploy/ARCA/tmp/LoginTicketResponse.xml") 
 TA_PATH  = Path("/opt/project/ARCA/tmp/LoginTicketResponse.xml") 
 
-# CUIT = "27347712766"
-CUIT = "30659213466"
+# CUIT = ""
+CUIT = os.getenv('CUIT')
 PTO_VTA = 12
 CBTE_TIPO = 1  # 1=A, 6=B, 11=C, etc.
 MONEDA_ID = "PES"              # "PES", "USD", etc.
@@ -87,9 +97,7 @@ WSAA_URL = WSAA_WSDL_URL.split("?")[0]
 # ===================================
 # === CONFIGURACIÓN GOOGLE SHEETS ===
 # ===================================
-
-load_dotenv()
-SPREADSHEETS_ID = '1ZA-i07dpe_6RpASUM1ZpsBkh7e84eNBccrMxMnMCXZw'
+SPREADSHEETS_ID = os.getenv('SPREADSHEETS_ID_REG_PAGOS_COMPR')
 SHEET_NAME = 'Registros Pagos Comprobantes'
 #PDF_SALIDA = 'ComprobanteUsuario.pdf'
 CREDENTIALS_JSON = os.getenv('GOOGLE_CREDS')
@@ -124,6 +132,24 @@ def create_sheets():
 # ==================================
 # ======== UTILIDADES BASE =========
 # ==================================
+class SSLAdapter(HTTPAdapter):
+    """
+    Adapter de requests que fuerza SSLContext con SECLEVEL=1
+    (para compatibilidad con AFIP WSFE/WSAA).
+    """
+    def init_poolmanager(self, connections, maxsize, block=False, **kwargs):
+        ctx = ssl.create_default_context()
+        # Bajamos el nivel de seguridad del contexto a 1
+        # mediante la opción de OpenSSL
+        ctx.set_ciphers('DEFAULT@SECLEVEL=1')
+        self.poolmanager = poolmanager.PoolManager(
+            num_pools=connections,
+            maxsize=maxsize,
+            block=block,
+            ssl_context=ctx,
+            **kwargs
+        )
+
 
 def construir_tra_estilo_ps(servicio: str) -> str:
     """
@@ -468,6 +494,73 @@ def parse_monto_ar(monto_str: str) -> Decimal:
         return Decimal("0")
 
 
+def get_tipos_doc(token: str, sign: str, cuit: str, produccion: bool = False, debug: bool = False):
+    """
+    Consulta FEParamGetTiposDoc y retorna una lista de tipos de documento.
+    """
+
+    url = (
+        "https://servicios1.afip.gov.ar/wsfev1/service.asmx"
+        if produccion
+        else "https://wswhomo.afip.gov.ar/wsfev1/service.asmx"
+    )
+
+    envelope = f"""
+    <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+                      xmlns:ar="http://ar.gov.afip.dif.FEV1/">
+        <soapenv:Header/>
+        <soapenv:Body>
+            <ar:FEParamGetTiposDoc>
+                <ar:Auth>
+                    <ar:Token>{token}</ar:Token>
+                    <ar:Sign>{sign}</ar:Sign>
+                    <ar:Cuit>{cuit}</ar:Cuit>
+                </ar:Auth>
+            </ar:FEParamGetTiposDoc>
+        </soapenv:Body>
+    </soapenv:Envelope>
+    """
+
+    headers = {
+        "Content-Type": "text/xml; charset=utf-8",
+        "SOAPAction": "http://ar.gov.afip.dif.FEV1/FEParamGetTiposDoc",
+    }
+
+    response = requests.post(url, data=envelope.encode("utf-8"), headers=headers)
+    response.raise_for_status()
+
+    if debug:
+        print("=== RAW RESPONSE ===")
+        print(response.text)
+
+    root = ET.fromstring(response.content)
+
+    NS = "http://ar.gov.afip.dif.FEV1/"
+    # Buscar los tipos de documento
+    items = root.findall(f".//{{{NS}}}DocTipo")
+
+    tipos_doc = []
+    for item in items:
+        id_elt = item.find(f"{{{NS}}}Id")
+        desc_elt = item.find(f"{{{NS}}}Desc")
+        if id_elt is not None and desc_elt is not None:
+            tipos_doc.append({"Id": id_elt.text, "Desc": desc_elt.text})
+
+    # Si no encontró nada, intento leer errores para ayudarte a debuggear
+    if not tipos_doc and debug:
+        errs = root.findall(f".//{{{NS}}}Err")
+        if errs:
+            print("=== ERRORES WSFE ===")
+            for e in errs:
+                code = e.find(f"{{{NS}}}Code")
+                msg = e.find(f"{{{NS}}}Msg")
+                print(f"Error {code.text if code is not None else ''}: {msg.text if msg is not None else ''}")
+
+    tipos_doc_ordenados = sorted(tipos_doc, key=lambda x: int(x['Id']))
+    return tipos_doc_ordenados
+
+
+
 # =========================
 # ====== FUNCIONES WSFE ===
 # =========================
@@ -494,7 +587,19 @@ def ultimo_autorizado(token, sign, cuit, pto_vta, cbte_tipo) -> int:
         'Content-Type': 'text/xml; charset=utf-8',
         'SOAPAction': 'http://ar.gov.afip.dif.FEV1/FECompUltimoAutorizado',
     }
-    r = requests.post(WSFE_URL, data=env.encode('utf-8'), headers=headers, timeout=30)
+    
+    session = requests.Session()
+    session.mount('https://', SSLAdapter())
+    
+    r = session.post(
+        WSFE_URL,
+        data=env.encode('utf-8'),
+        headers={'Content-Type': 'text/xml; charset=utf-8', 'SOAPAction': '"http://ar.gov.afip.dif.FEV1/FECompUltimoAutorizado"'},
+        timeout=30,
+    )
+    
+    
+    #r = requests.post(WSFE_URL, data=env.encode('utf-8'), headers=headers, timeout=30)
     
     r.raise_for_status()
     
@@ -674,10 +779,10 @@ def armar_solicitud_wsfe(payload: dict, proximo: int):
     monto_dec = parse_monto_ar(monto_raw)
     logging.info(f'[MONTO DEC] {monto_dec}')
     
-    total = float(monto_clean)
+    total = float(monto_dec)
     logging.info(f'[TOTAL WSFE] {total}')
 
-    # Inicializar componentes    
+    # Inicializar componentes     
     imp_trib = 0.0
     imp_tot_conc = 0.0
     imp_op_ex = 0.0
@@ -837,164 +942,9 @@ def process_pago(payload:dict):
 
     except Exception as e:
         logging.exception(f"[ARCA] Error en process_pago: {e}")
+        
         return {"ok": False, "msg": f"Error en process_pago: {e}"}
 
     
-
-# =======================
-# ======= MAIN ==========
-# =======================
-
-def main():
-    # === Numerador de archivos estilo PowerShell ===
-    # El PS usa: Get-Date -UFormat "%Y%m%d%H%S" (no incluye minuto).
-    # Acá usaremos yyyymmddHHMMSS para evitar colisiones.
-    #secuencia = datetime.now().strftime("%Y%m%d%H%M%S")
-
-    ruta_out_xml      = BASE_DIR / f"{OUT_XML}"
-    ruta_out_cms_der  = BASE_DIR / f"{OUT_CMS}-DER"
-    ruta_out_cms_b64  = BASE_DIR / f"{OUT_CMS}-DER-b64"
-    ruta_ltr_ok       = BASE_DIR / f"loginTicketResponse.xml"
-    ruta_ltr_error    = BASE_DIR / f"loginTicketResponse-ERROR.xml"
-
-    try:
-        # PASO 1: TRA
-        tra_xml = construir_tra_estilo_ps(SERVICIO_ID)
-        ruta_out_xml.write_text(tra_xml, encoding="ascii")
-
-        # PASO 2: Firmar a CMS (DER)
-        firmar_con_openssl_a_der(
-            tra_xml,
-            CERTIFICADO,
-            CLAVE_PRIVADA,
-            ruta_out_cms_der,
-            PASS_CLAVE,
-        )
-
-        # PASO 3: Base64 del CMS DER
-        guardar_base64_de_der(ruta_out_cms_der, ruta_out_cms_b64)
-        cms_b64 = ruta_out_cms_b64.read_text(encoding="ascii")
-
-        # PASO 4: Invocar WSAA
-        ltr_xml = llamar_wsaa_login_cms(cms_b64) # DESCOMENTAR PARA VOLVER A RENOVAR EL TA
-        ruta_ltr_ok.write_text(ltr_xml, encoding="utf-8")
-        
-        # PASO 5: Obtener último comprobante emitido
-        # Parseo del Token/Sign/Exp
-        _root = ET.fromstring(ltr_xml)
-        TOKEN = _root.findtext("./credentials/token")
-        SIGN  = _root.findtext("./credentials/sign")
-        EXP   = _root.findtext("./header/expirationTime")
-        
-        ultimo = ultimo_autorizado(TOKEN, SIGN, CUIT, PTO_VTA, CBTE_TIPO)
-        proximo = ultimo + 1
-        print("Último:", ultimo, "| Próximo:", proximo)
-        
-        # PASO 6: Obtener CAE
-        fecha_argentina = datetime.now(timezone(timedelta(hours=-3)))
-        fecha_argentina = fecha_argentina.strftime('%Y%m%d')
-        
-
-        # Datos requeridos para solicitud CAE
-        solicitud = {
-            "pto_vta": 12,
-            "cbte_tipo": 1,
-            "cbte_num": proximo,
-            "fecha": fecha_argentina,      # AAAAMMDD
-            "concepto": 1,
-            "doc_tipo": 80,
-            "doc_nro": "20111111112",
-            "imp_total": 184.05,
-            "imp_tot_conc": 0.0,
-            "imp_neto": 150.0,
-            "imp_op_ex": 0.0,
-            "imp_trib": 7.8,
-            "imp_iva": 26.25,
-            "moneda": "PES",
-            "mon_cotiz": 1.0,
-            "condicion_iva_receptor_id": 1,
-            "tributos": [
-                {"id": 99, "desc": "Impuesto Municipal Matanza", "base": 150.0, "alic": 5.2, "importe": 7.8},
-            ],
-            "ivas": [
-                {"id": 5, "base": 100.0, "importe": 21.0},
-                {"id": 4, "base": 50.0,  "importe": 5.25},
-            ],
-        }
-
-
-        respuesta = wsfe_solicitar_cae(TOKEN, SIGN, CUIT, solicitud, WSFE_URL)
-        print(f'[RESPUESTA CAE] -> {respuesta}')
-        
-        
-        # Datos para generar factura PDF
-        datos_pdfFactura = {
-            # Encabezado / emisor
-            "tipo_cmp_letra": "C", "codigo_cmp": 11,
-            "emisor_razon": "COOPERATIVA SAN PABLO",
-            "emisor_dom_comercial": "Salvador Civit 1300 - Las Heras, Mendoza",
-            "emisor_cuit": "30-65921346-6",
-            "emisor_iibb": "0755774",
-            "emisor_inicio_act": "02/02/2017",
-            "pto_vta": 1, "nro_cmp": 194,
-            "fecha_emision": "09/09/2025",
-
-            # Receptor
-            "receptor_nombre": "SIELI ANGIE NOELIA",
-            "receptor_domicilio": "Bº Oha Mzna A Casa 3 - Luzuriaga, Mendoza",
-            "receptor_iva": "Responsable Monotributo",
-
-            # Operación
-            "condicion_venta": "Otros medios de pago electrónico",
-            "periodo_desde": "09/09/2025",
-            "periodo_hasta": "09/09/2025",
-            "vto_pago": "09/09/2025",
-
-            # Detalle
-            "items": [
-                {"descripcion": "A cuenta honorarios profesionales",
-                "cantidad": 1.00, "precio_unit": 490000.00, "bonif": 0.0, "subtotal": 490000.00}
-            ],
-
-            # Totales (para C no hay IVA discriminado; si usás A/B, sumá IVA/tributos aparte)
-            "imp_subtotal": 490000.00,
-            "imp_trib": 0.00,
-            "imp_total": 490000.00,
-
-            # Autorización
-            "cae": "75386277453619",
-            "cae_vto": "20251003",
-
-            # Payload QR AFIP (¡ajustá con tus datos reales!)
-            "qr_payload": {
-                "ver": 1,
-                "fecha": "20251003",
-                "cuit": 27347712766,
-                "ptoVta": 1,
-                "tipoCmp": 11,        # 11 = Factura C
-                "nroCmp": 194,
-                "importe": 490000.00,
-                "moneda": "PES",
-                "ctz": 1,
-                "tipoDocRec": 96,     # p.ej. 80=CUIT, 96=DNI (ajustá según tu caso)
-                "nroDocRec": 30659213,  # ajustar
-                "tipoCodAut": "E",
-                "codAut": 75386277453619
-            }
-        }
-        
-        # Datos finales para generación de factura PDF
-        
-        
-        
-
-    except Exception as e:
-        # Igual que el PS: guarda error en archivo y lo imprime
-        ruta_ltr_error.write_text(str(e), encoding="utf-8")
-        print(str(e))
-
-
-if __name__ == "__main__":
-    main()
 
 

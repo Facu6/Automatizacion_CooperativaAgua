@@ -31,7 +31,7 @@ if not logger.handlers:
 # === CONFIGURACIÓN GOOGLE SHEETS ===
 # ===================================
 load_dotenv()
-SPREADSHEETS_ID = '1ZA-i07dpe_6RpASUM1ZpsBkh7e84eNBccrMxMnMCXZw'
+SPREADSHEETS_ID = os.getenv('SPREADSHEETS_ID_REG_PAGOS_COMPR')
 SHEET_NAME = 'Comprobante Enviar Usuario'
 PDF_SALIDA = 'ComprobanteUsuario.pdf'
 CREDENTIALS_JSON = os.getenv('GOOGLE_CREDS')

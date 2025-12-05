@@ -292,10 +292,3 @@ def normalizar_monto(monto : str):
     return float(monto1)
     
 
-
-#leer_pdf_MP("C:/Users/dispe/Downloads/Comprobante_123291904372.pdf")
-#detectar_identidad_pdf("C:/Users/dispe/Downloads/Comprobante_123291904372.pdf") # == Detectado correctamente -> Mercado Pago
-#detectar_identidad(r"C:\Users\dispe\OneDrive\Documentos\Automatizar\Proyecto Coop. San Pablo\Comprobantes\BBVA.pdf") # == Detectado correctamente -> BBVA
-#detectar_identidad("C:/Users/dispe/OneDrive/Documentos/Automatizar/Proyecto Coop. San Pablo/Comprobantes/GaliciaMas.pdf") # == Detectado correctamente -> Galicia Más
-#detectar_identidad(r"C:\Users\dispe\OneDrive\Documentos\Automatizar\Proyecto Coop. San Pablo\Comprobantes\NaranjaX.pdf") # == Detectado correctamente -> Naranja X
-leer_pdf_Uala(r"C:\Users\dispe\OneDrive\Documentos\Automatizar\Proyecto Coop. San Pablo\Comprobantes\Uala.pdf")

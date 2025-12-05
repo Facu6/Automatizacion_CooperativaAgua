@@ -9,6 +9,7 @@ import re
 import os 
 import logging
 import json
+import sys
 from googleapiclient.http import MediaIoBaseDownload
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -16,6 +17,10 @@ from PyPDF2 import PdfReader
 from dotenv import load_dotenv  
 from pathlib import Path
 
+
+
+sys.path.append('/opt/project/app')
+from notificacionError import notificate_error                    # Función para notificar alerta de error a gmail "automatizar.clientes@gmail.com"
 
 
 
@@ -66,7 +71,7 @@ load_dotenv()
 #CREDENTIALS_JSON_B64 = os.getenv('GOOGLE_CREDENTIALS_JSON_BASE64')    # Para VPS
 GOOGLE_CREDS = os.getenv('GOOGLE_CREDS')
 GOOGLE_DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.readonly']
-folder_id = '1KnnGljTZPdT8BpaSQ2b8zGd-4yl6btAe'
+folder_id = os.getenv('FOLDER_ID_COMPR_ENVIAR_USUARIO')
 
 
 
@@ -459,26 +464,19 @@ def obtenerDatosFactura_Drive(nombre: str, service=None, folder_id: str = folder
   
   except Exception as e:
     logger.exception(f'Error en "obtenerDatosFactura_Drive" para "{nombre}": {e}')
+    
+    notificate_error(
+      subject="⚠️ Error crítico leyendo PDF de Drive",
+      body_html=f"""
+      <h3>Error leyendo PDF desde Drive</h3>
+      <b>Error:</b> {str(e)}<br><br>
+      <pre>{traceback.format_exc()}</pre>
+      """
+    )
+    
     raise
     
 
-
-#obtenerDatosFactura_Drive('Agroindustria')
-# import json
-
-# with open("facturaB_template.json", "r", encoding="utf-8") as f:
-#     data = json.load(f)
-
-# page = data["pages"][0]
-
-# for i, span in enumerate(page["spans"], start=0):
-#     texto = span.get("text", "")
-#     bbox = span.get("bbox", None)
-    
-#     print(f"Item: {i}")
-#     print(f"Texto: {texto}")
-#     print(f"Ubicación (bbox): {bbox}")
-#     print("-" * 50)
 
 
 

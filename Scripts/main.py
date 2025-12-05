@@ -3,9 +3,14 @@
 from Lectura_ComprobantesPDF2 import seleccionar_deteccion_pdf
 from Lectura_ComprobantesImage import seleccionar_deteccion_image
 import gspread, os, json, traceback, logging, argparse
+
+from dotenv import load_dotenv  
 from datetime import datetime
 from pathlib import Path
 from google.oauth2.service_account import Credentials
+
+load_dotenv()
+
 
 
 def setup_logger(base_dir: Path, archivo_path: str) -> logging.Logger:
@@ -95,8 +100,9 @@ def cargar_sheets(archivo_path: str, celularUsuario: str):
             
 
         # 2) Google Sheets
+        folder_id = os.getenv('SPREADSHEETS_ID_REG_PAGOS_COMPR')
         client = get_gs_client(logger)
-        spreadsheet = client.open_by_key('1ZA-i07dpe_6RpASUM1ZpsBkh7e84eNBccrMxMnMCXZw')
+        spreadsheet = client.open_by_key(folder_id)
         worksheet = spreadsheet.worksheet('Registros Pagos Comprobantes')
         logger.info('Spreadsheet y worksheet listos')
 

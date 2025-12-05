@@ -7,6 +7,7 @@ import base64
 import sys
 import locale
 import re
+import traceback
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Tuple
 
@@ -18,10 +19,11 @@ from googleapiclient.discovery import build
 
 sys.path.append('/opt/project/Scripts')
 #sys.path.append('/home/facu/Proyecto Coop. San Pablo/deploy/Scripts')
-from script_arcaCopia2 import process_pago                      # Función para utilizar WebServices de ARCA
+from script_arcaCopia2 import process_pago                        # Función para utilizar WebServices de ARCA
 from EmitirFacturaA_ARCA import armar_datos_pdf_A, datos_emisor   # Función para confeccionar PDF Factura A
 from EmitirFacturaB_ARCA import armar_datos_pdf_B, datos_emisor   # Función para confeccionar PDF Factura B
-from Leer_PDFDrive import obtenerDatosFactura_Drive             # Función para obtener "Cantidad" y "Precio Unitario" desde "Comprobante Enviar Usuario" (Drive)
+from Leer_PDFDrive import obtenerDatosFactura_Drive               # Función para obtener "Cantidad" y "Precio Unitario" desde "Comprobante Enviar Usuario" (Drive)
+from notificacionError import notificate_error                    # Función para notificar alerta de error a gmail "automatizar.clientes@gmail.com"
 
 
 
@@ -278,79 +280,81 @@ def should_run_now():
 # =====================================
 def process_new_rows():
     
-    try:
-        svc = sheets_service()
-        
-        pagos_rows = get_values(svc, SHEET_NAME_REG_PAG)
-        user_rows = get_values(svc, SHEET_NAME_BASE_US)
-        
-        if not pagos_rows:
-            logging.info(f'Hoja no encontrada o vacía: {SHEET_NAME_REG_PAG}')
-            return
+    
+    svc = sheets_service()
+    
+    pagos_rows = get_values(svc, SHEET_NAME_REG_PAG)
+    user_rows = get_values(svc, SHEET_NAME_BASE_US)
+    
+    if not pagos_rows:
+        logging.info(f'Hoja no encontrada o vacía: {SHEET_NAME_REG_PAG}')
+        return
 
-        if not user_rows:
-            logging.info(f'Hoja no encontrada o vacía: {SHEET_NAME_BASE_US}')
-            return
-        
-        pagos_map = header_index_map(pagos_rows)
-        users_map = header_index_map(user_rows)
+    if not user_rows:
+        logging.info(f'Hoja no encontrada o vacía: {SHEET_NAME_BASE_US}')
+        return
+    
+    pagos_map = header_index_map(pagos_rows)
+    users_map = header_index_map(user_rows)
 
-        
-        # Validación de encabezados
-        for needed, sheet_map, sheet_name in [
-            (COL_PAGOS_ID, pagos_map, SHEET_NAME_REG_PAG),
-            (COL_PAGOS_FECHA, pagos_map, SHEET_NAME_REG_PAG),
-            (COL_PAGOS_CEL, pagos_map, SHEET_NAME_REG_PAG),
-            (COL_PAGOS_MONTO, pagos_map, SHEET_NAME_REG_PAG),
-            (COL_PAGOS_ENTIDAD, pagos_map, SHEET_NAME_REG_PAG),
-            (COL_USUARIOS_TEL, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_TIT, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_DOM, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_CUIT_DNI, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_DOC_TIPO, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_COND_IVA, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_COND_IVA_ID, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_COMPROBANTE, users_map, SHEET_NAME_BASE_US),
-            (COL_USUARIOS_PUNTO_VENTA, users_map, SHEET_NAME_BASE_US)
-        ]:
-            if needed not in sheet_map:
-                logging.warning(f'Encabezado faltante: {needed} en hoja "{sheet_name}"')
-                return
-        
-        idx_idPago_pagos = pagos_map[COL_PAGOS_ID]
-        idx_fecha_pagos = pagos_map[COL_PAGOS_FECHA]
-        idx_cel_pagos = pagos_map[COL_PAGOS_CEL] 
-        idx_monto_pagos = pagos_map[COL_PAGOS_MONTO]
-        idx_entidad_pagos = pagos_map[COL_PAGOS_ENTIDAD]    
-        idx_tel_users = users_map[COL_USUARIOS_TEL]
-        idx_tit_users = users_map[COL_USUARIOS_TIT]
-        idx_dom_users = users_map[COL_USUARIOS_DOM]
-        idx_cuit_dni_users = users_map[COL_USUARIOS_CUIT_DNI]
-        idx_docTipo_users = users_map[COL_USUARIOS_DOC_TIPO]
-        idx_condIva_users = users_map[COL_USUARIOS_COND_IVA]
-        idx_condIvaId_users = users_map[COL_USUARIOS_COND_IVA_ID]
-        idx_comprobante_users = users_map[COL_USUARIOS_COMPROBANTE]
-        idx_puntoVenta_users = users_map[COL_USUARIOS_PUNTO_VENTA]
-        
-
-        # Índice de usuarios por teléfono normalizado
-        user_index = build_user_phone_index(user_rows, idx_tel_users, idx_tit_users, idx_dom_users, idx_cuit_dni_users, idx_docTipo_users, idx_condIva_users, idx_condIvaId_users, idx_comprobante_users, idx_puntoVenta_users)
-        
-        # Cargar estado
-        state = load_state()
-        last_processed = int(state.get(STATE_KEYS['LAST_ROW'], 1))
-        last_row = len(pagos_rows)
-        
-        if last_row <= 1 or last_row <= last_processed:
-            logging.info('[PAGOS] No hay filas nuevas para procesar.')
+    
+    # Validación de encabezados
+    for needed, sheet_map, sheet_name in [
+        (COL_PAGOS_ID, pagos_map, SHEET_NAME_REG_PAG),
+        (COL_PAGOS_FECHA, pagos_map, SHEET_NAME_REG_PAG),
+        (COL_PAGOS_CEL, pagos_map, SHEET_NAME_REG_PAG),
+        (COL_PAGOS_MONTO, pagos_map, SHEET_NAME_REG_PAG),
+        (COL_PAGOS_ENTIDAD, pagos_map, SHEET_NAME_REG_PAG),
+        (COL_USUARIOS_TEL, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_TIT, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_DOM, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_CUIT_DNI, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_DOC_TIPO, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_COND_IVA, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_COND_IVA_ID, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_COMPROBANTE, users_map, SHEET_NAME_BASE_US),
+        (COL_USUARIOS_PUNTO_VENTA, users_map, SHEET_NAME_BASE_US)
+    ]:
+        if needed not in sheet_map:
+            logging.warning(f'Encabezado faltante: {needed} en hoja "{sheet_name}"')
             return
+    
+    idx_idPago_pagos = pagos_map[COL_PAGOS_ID]
+    idx_fecha_pagos = pagos_map[COL_PAGOS_FECHA]
+    idx_cel_pagos = pagos_map[COL_PAGOS_CEL] 
+    idx_monto_pagos = pagos_map[COL_PAGOS_MONTO]
+    idx_entidad_pagos = pagos_map[COL_PAGOS_ENTIDAD]    
+    idx_tel_users = users_map[COL_USUARIOS_TEL]
+    idx_tit_users = users_map[COL_USUARIOS_TIT]
+    idx_dom_users = users_map[COL_USUARIOS_DOM]
+    idx_cuit_dni_users = users_map[COL_USUARIOS_CUIT_DNI]
+    idx_docTipo_users = users_map[COL_USUARIOS_DOC_TIPO]
+    idx_condIva_users = users_map[COL_USUARIOS_COND_IVA]
+    idx_condIvaId_users = users_map[COL_USUARIOS_COND_IVA_ID]
+    idx_comprobante_users = users_map[COL_USUARIOS_COMPROBANTE]
+    idx_puntoVenta_users = users_map[COL_USUARIOS_PUNTO_VENTA]
+    
+
+    # Índice de usuarios por teléfono normalizado
+    user_index = build_user_phone_index(user_rows, idx_tel_users, idx_tit_users, idx_dom_users, idx_cuit_dni_users, idx_docTipo_users, idx_condIva_users, idx_condIvaId_users, idx_comprobante_users, idx_puntoVenta_users)
+    
+    # Cargar estado
+    state = load_state()
+    last_processed = int(state.get(STATE_KEYS['LAST_ROW'], 1))
+    last_row = len(pagos_rows)
+    
+    if last_row <= 1 or last_row <= last_processed:
+        logging.info('[PAGOS] No hay filas nuevas para procesar.')
+        return
+    
+    # Rango de nuevas filas
+    processed_until = last_processed
+    start = last_processed + 1 # Siguiente a la última procesada
+    
+    # Convertimos a 0-based para indexar la lista
+    for row_number_1b in range(start, last_row + 1):
         
-        # Rango de nuevas filas
-        processed_until = last_processed
-        start = last_processed + 1 # Siguiente a la última procesada
-        
-        # Convertimos a 0-based para indexar la lista
-        for row_number_1b in range(start, last_row + 1):
+        try:
             i = row_number_1b - 1 # 0-based
             row = pagos_rows[i] if i < len(pagos_rows) else []
             
@@ -415,55 +419,100 @@ def process_new_rows():
             }
             
             resultado = process_pago(payload)
+            
+            # Si "resultado"
+            if not resultado.get("ok"):
+                logging.error(f'[Fila {row_number_1b}] Error en ARCA/AFIP: {resultado.get("msg")}')
+                notificate_error(
+                    subject=f"⚠️ Error ARCA/AFIP en fila {row_number_1b}",
+                    body_html=f"""
+                    <h3>Error en process_pago()</h3>
+                    <b>Fila:</b> {row_number_1b}<br>
+                    <b>Titular:</b> {payload.get('titular')}<br>
+                    <b>ID Pago:</b> {payload.get('idPago')}<br><br>
+                    <b>Mensaje:</b> {resultado.get('msg')}<br>
+                    """
+                )
                 
+                
+            # =================================================================================================
+            # Llamamos a función para obtener "Cantidad" y "Precio Unitario" desde "Comprobante Enviar Usuario" 
+            # (Archivos PDFs cargados en carpeta Drive)
+            # =================================================================================================
+            try:
+                cantidad_precioUnitario = obtenerDatosFactura_Drive(nombre=payload['titular'])
             
-            # Llamamos a función para obtener "Cantidad" y "Precio Unitario" desde "Comprobante Enviar Usuario" (Archivos PDFs cargados en carpeta Drive)
-            cantidad_precioUnitario = obtenerDatosFactura_Drive(nombre=payload['titular'])
+            except Exception as e:
+                logging.exception(f'[FILA {row_number_1b}] Error leyendo y extrayendo info de PDF en Drive')
+                notificate_error(
+                    subject=f"⚠️ Error Drive/PDF en fila {row_number_1b}",
+                    body_html=f"""
+                    <h3>Error en lectura de PDF desde Google Drive</h3>
+                    <b>Fila:</b> {row_number_1b}<br>
+                    <b>Titular:</b> {titular}<br>
+                    <b>ID Pago:</b> {idPago}<br><br>
+                    <b>Error:</b> {str(e)}<br><br>
+                    <pre>{traceback.format_exc()}</pre>
+                    """
+                )
             
             
-            # Si coinciden los datos y está todo ok, se crea "datos_factura" integrando todos los datos obtenidos
-            if resultado.get('ok') == True and to_float(cantidad_precioUnitario['total_ivaIncluido']) == to_float(payload['monto']):
-                datos_factura = {**payload, **resultado, **cantidad_precioUnitario}
+            # ==========================================================================
+            # Verificamos que le MONTO IVA, obtenido desde "Comprobante Enviar Usuario", 
+            # coincidda con el MONTO obtenido desde "Registros Pagos Comprobantes"
+            # ==========================================================================
+            try:
+                # Si coinciden los datos y está todo ok, se crea "datos_factura" integrando todos los datos obtenidos
+                if resultado.get('ok') == True and to_float(cantidad_precioUnitario['total_ivaIncluido']) == to_float(payload['monto']):
+                    datos_factura = {**payload, **resultado, **cantidad_precioUnitario}
+                    
+                else:
+                    # Fuerzo una excepción lógica para capturarla abajo
+                    raise ValueError(
+                        f'No coinciden datos_factura al crear:\n'
+                        f'- OK: {resultado.get('ok')}\n'
+                        f'- PRECIO IVA: {to_float(cantidad_precioUnitario['total_ivaIncluido'])}\n'
+                        f'- PRECIO MONTO: {to_float(payload['monto'])}'
+                    )
             
-            else: 
-                logging.exception(f'[ERROR] No coinciden datos_factura al crear:\n - OK: {resultado.get("ok")}\n - PRECIO IVA: {to_float(cantidad_precioUnitario["total_ivaIncluido"])}\n - PRECIO MONTO: {to_float(payload["monto"])}')
-            
-            
+            # En caso de error, enviamos notificación a gmail
+            except Exception:
+                logging.excepción('[ERROR] Error al crear datos_factura')
+                notificate_error(
+                    subject=f'⚠️ Error en ARCA. Fila {row_number_1b}',
+                    body_html=f"""
+                    <h3>Error en "process_pago()"</h3>
+                    <b>Fila:</b> {row_number_1b}<br>
+                    <b>Titular:</b> {payload.get('titular')}<br>
+                    <b>ID Pago:</b> {payload.get('idPago')}<br><br>
+                    <b>Traceback:</b><br>
+                    <pre>{traceback.format_exc()}</pre>
+                    """
+                )
+                    
+                
+                
+            # Loggeamos resultado final de los datos unificados    
             logging.info(f'[RESULTADO FINAL] Datos finales de emisión factura ARCA previos a generar el correspondiente PDF de factura:\n{json.dumps(datos_factura, indent=2, ensure_ascii=False)}')
             
+            
+            # ===============================================================================
             # Estrutura el flujo para llamar a funciones si corresponde Factura A o Factura B
-            if datos_factura['condIva'] == 'Responsable inscripto' and datos_factura['condIvaId'] == "1":
+            # ===============================================================================
+            if datos_factura['condIva'].strip().lower() == 'responsable inscripto' and datos_factura['condIvaId'] == "1":
                 generar_pdf = armar_datos_pdf_A(datos_factura, datos_emisor)
             
-            elif datos_factura['condIva'] == 'Consumidor final' and datos_factura['condIvaId'] == "5":
+            elif datos_factura['condIva'].strip().lower() == 'consumidor final' and datos_factura['condIvaId'] == "5":
                 generar_pdf = armar_datos_pdf_B(datos_factura, datos_emisor)
             
-            
-            
-            # ====== HASTA AQUÍ LO TESTEO =======
-            
-            
-            # 👉 Aquí podrías hacer POST a tu webhook si querés
-            # post_to_webhook({
-            #     "source": "sheets_pagos",
-            #     "rowNumber": row_number_1b,
-            #     "celular_original": celular_raw,
-            #     "celular_normalizado": norm,
-            #     "titular": user["titular"],
-            #     "domicilio": user["domicilio"],
-            #     "monto": monto,
-            #     "spreadsheet_id": SPREADSHEET_ID,
-            #     "sheet": PAYMENTS_SHEET,
-            #     "ts_utc": datetime.now(timezone.utc).isoformat()
-            # })
 
             processed_until = row_number_1b
 
-        # Guardar puntero
-        state[STATE_KEYS["LAST_ROW"]] = processed_until
-        save_state(state)
-    except Exception as e:
-        logging.exception(f'Error al ejecutar "process_pago" para {payload["titular"]}: {e}')
+            # Guardar puntero
+            state[STATE_KEYS["LAST_ROW"]] = processed_until
+            save_state(state)
+        except Exception as e:
+            logging.exception(f'Error al ejecutar "process_pago" para {payload["titular"]}: {e}')
 
 
 def stop_loop(): _STOP.set()
@@ -505,26 +554,24 @@ def detect_changes_and_debounce_loop():
 
         except Exception as e:
             logging.exception(f"Loop error: {e}")
+            
+            # Se envía notificación de error a Gmail (automatizar.clientes@gmail.com)
+            notificate_error(
+                subject = "⚠️ Error en script de facturación",
+                body_html = f"""
+                    <h2>Error en script Python</h2>
+                    <b>Archivo:</b> main_testeo.py<br>
+                    <b>Función:</b> detect_and_debounce_loop<br>
+                    <b>Error:</b> {str(e)}<br><br>
+                    
+                    <b>Traceback:</b><br>
+                    <pre>{traceback.format_exc()}</pre>
+                    """
+            )
 
         time.sleep(POLL_INTERVAL_SECONDS)
 
-# # ==========================
-# # (Opcional) Webhook POST
-# # ==========================
-# # import requests
-# # WEBHOOK_URL = os.getenv("WEBHOOK_URL", "https://tu-dominio.com/webhooks/pagos")
-# # AUTH_TOKEN  = os.getenv("AUTH_TOKEN", "token_largo_seguro")
-# # TIMEOUT     = int(os.getenv("WEBHOOK_TIMEOUT", "20"))
-# #
-# # def post_to_webhook(payload: Dict[str, Any]) -> bool:
-# #    headers = {"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"}
-# #    try:
-# #        r = requests.post(WEBHOOK_URL, json=payload, headers=headers, timeout=TIMEOUT)
-# #        logging.info(f"[WEBHOOK] code={r.status_code} body={r.text[:500]}")
-# #        return 200 <= r.status_code < 300
-# #    except Exception as e:
-# #        logging.exception(f"[WEBHOOK] error: {e}")
-# #        return False
+
 
 # # ==========================
 # # Entrypoint

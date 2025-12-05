@@ -4,6 +4,9 @@ import json, base64
 import logging
 import os
 import calendar
+import sys
+import traceback
+
 from datetime import datetime
 from pathlib import Path
 from reportlab.pdfgen import canvas
@@ -25,6 +28,8 @@ from google.auth.transport.requests import Request
 
 
 
+sys.path.append('/opt/project/app')
+from notificacionError import notificate_error                    # Función para notificar alerta de error a gmail "automatizar.clientes@gmail.com"
 from Estructura_PDFfactura import generar_factura_desde_template
 
 
@@ -58,22 +63,14 @@ if not logger.handlers:
 # ==========================
 # ====== DATOS EMISOR ======
 # ==========================
-datos_emisor = {    
-    "emisor_razon": "COOPERATIVA SAN PABLO",
-    "emisor_dom_comercial": "Salvador Civit 1300 - Las Heras, Mendoza",
-    "emisor_cuit": "30-65921346-6",
-    "emisor_iibb": "0755774",
-    "emisor_inicio_act": "02/02/2017",
-    "emisor_cond_iva": "IVA Responsable Inscripto"
-}
+load_dotenv()
 
+datos_emisor = json.loads(os.getenv('DATOS_EMISOR'))
 
 
 # ===============================================
 # ======== FUNCIÓN CONEXIÓN GOOGLE DRIVE ========
 # ===============================================
-load_dotenv()
-
 
 # Ruta base del proyecto (../ desde Scripts)
 BASE_DIR = Path(__file__).resolve().parents[1]  
@@ -84,7 +81,7 @@ token_path = BASE_DIR/ 'Claves' / 'token_drive.json'
 # CREDENTIALS_JSON_B64 = os.getenv('GOOGLE_CREDENTIALS_JSON_BASE64')    # Para VPS
 # CREDENTIALS_JSON = os.getenv('GOOGLE_CREDS')
 GOOGLE_DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file']
-folder_id = '1e5VLNfB99z4DRXPAI2gM0SWN201XsqfE'
+folder_id = os.getenv('FOLDER_ID_FACTURAS_A')
 
 
 def get_DriveService(scopes=GOOGLE_DRIVE_SCOPES):
@@ -888,80 +885,89 @@ def armar_datos_pdf_A(datos_factura: dict, datos_emisor: dict):
     Devuelve el diccionario final para el PDF factura.
     """
     
-    # Obtenemos las fechas de "periodo_desde", "periodo_hasta" y "vto_pago"
-    periodo_desde, periodo_hasta, vto_pago = calcular_periodos(datos_factura['fecha'])
-    
-    
-    datos = {
-        # Encabezado / Emisor
-        'tipo_cmp_letra': letra_por_tipo_cbte(datos_factura['cbte_tipo']), 'codigo_cmp': datos_factura["cbte_tipo"],
-        'emisor_razon':  datos_emisor['emisor_razon'],
-        'emisor_dom_comercial': datos_emisor['emisor_dom_comercial'],
-        'emisor_cuit': datos_emisor['emisor_cuit'],
-        'emisor_iibb': datos_emisor['emisor_iibb'],
-        'emisor_inicio_act': datos_emisor['emisor_inicio_act'],
-        'emisor_cond_iva': datos_emisor['emisor_cond_iva'],
-        'pto_vta': datos_factura['pto_vta'], 'nro_cmp': datos_factura["cbte_num"],
-        'fecha_emision': formatear_fecha(datos_factura['cbte_fecha']),
+    try:
+        # Obtenemos las fechas de "periodo_desde", "periodo_hasta" y "vto_pago"
+        periodo_desde, periodo_hasta, vto_pago = calcular_periodos(datos_factura['fecha'])
         
-        # Receptor 
-        'receptor_cuit': datos_factura['doc_nro'],
-        'receptor_razonSocial': datos_factura['titular'],
-        'receptor_domicilioComercial': datos_factura['domicilio'],
-        'receptor_cond_iva': datos_factura['condIva'],
         
-        # Operación
-        'condicion_venta': 'Otra',
-        "periodo_desde": datos_factura['fecha_emisionArca'], 
-        "periodo_hasta": periodo_hasta, 
-        "vto_pago": vto_pago,       
+        datos = {
+            # Encabezado / Emisor
+            'tipo_cmp_letra': letra_por_tipo_cbte(datos_factura['cbte_tipo']), 'codigo_cmp': datos_factura["cbte_tipo"],
+            'emisor_razon':  datos_emisor['emisor_razon'],
+            'emisor_dom_comercial': datos_emisor['emisor_dom_comercial'],
+            'emisor_cuit': datos_emisor['emisor_cuit'],
+            'emisor_iibb': datos_emisor['emisor_iibb'],
+            'emisor_inicio_act': datos_emisor['emisor_inicio_act'],
+            'emisor_cond_iva': datos_emisor['emisor_cond_iva'],
+            'pto_vta': datos_factura['pto_vta'], 'nro_cmp': datos_factura["cbte_num"],
+            'fecha_emision': formatear_fecha(datos_factura['cbte_fecha']),
+            
+            # Receptor 
+            'receptor_cuit': datos_factura['doc_nro'],
+            'receptor_razonSocial': datos_factura['titular'],
+            'receptor_domicilioComercial': datos_factura['domicilio'],
+            'receptor_cond_iva': datos_factura['condIva'],
+            
+            # Operación
+            'condicion_venta': 'Otra',
+            "periodo_desde": datos_factura['fecha_emisionArca'], 
+            "periodo_hasta": periodo_hasta, 
+            "vto_pago": vto_pago,       
 
-        # Detalle
-        'items': generar_items_factura(datos_factura),
-        
-        # Totales
-        'imp_netoGravado': datos_factura['imp_neto'],
-        'imp_iva': datos_factura["imp_iva"],
-        'imp_subtotal': as_float(datos_factura["monto"]),     
-        'imp_trib': 0.00,               
-        'imp_total': as_float(datos_factura["monto"]),
-        
-        # Autorización
-        'cae': datos_factura["cae"],
-        'cae_vto': formatear_fecha(datos_factura["cae_vto"]),
-        
-        # Payload QR AFIP (¡ajustá con tus datos reales!)
-        "qr_payload": {
-            "ver": 1,                                   # ¿A QUÉ HACE REFERENCIA?
-            "fecha": formatear_fecha_qr(datos_factura["cbte_fecha"]),
-            "cuit": formatear_cuit_qr(datos_emisor["emisor_cuit"]),                        # ¿CUIT DE EMISOR O RECEPTOR?
-            "ptoVta": datos_factura["pto_vta"],
-            "tipoCmp": datos_factura["cbte_tipo"],        # 11 = Factura C
-            "nroCmp": datos_factura["cbte_num"],
-            "importe": as_float(datos_factura["monto"]),
-            "moneda": "PES",
-            "ctz": 1,
-            "tipoDocRec": datos_factura["doc_tipo"],     # p.ej. 80=CUIT, 96=DNI (ajustá según tu caso)
-            "nroDocRec": datos_factura["doc_nro"],  
-            "tipoCodAut": "E",
-            "codAut": datos_factura["cae"]
+            # Detalle
+            'items': generar_items_factura(datos_factura),
+            
+            # Totales
+            'imp_netoGravado': datos_factura['imp_neto'],
+            'imp_iva': datos_factura["imp_iva"],
+            'imp_subtotal': as_float(datos_factura["monto"]),     
+            'imp_trib': 0.00,               
+            'imp_total': as_float(datos_factura["monto"]),
+            
+            # Autorización
+            'cae': datos_factura["cae"],
+            'cae_vto': formatear_fecha(datos_factura["cae_vto"]),
+            
+            # Payload QR AFIP (¡ajustá con tus datos reales!)
+            "qr_payload": {
+                "ver": 1,                                   # ¿A QUÉ HACE REFERENCIA?
+                "fecha": formatear_fecha_qr(datos_factura["cbte_fecha"]),
+                "cuit": formatear_cuit_qr(datos_emisor["emisor_cuit"]),                        # ¿CUIT DE EMISOR O RECEPTOR?
+                "ptoVta": datos_factura["pto_vta"],
+                "tipoCmp": datos_factura["cbte_tipo"],        # 11 = Factura C
+                "nroCmp": datos_factura["cbte_num"],
+                "importe": as_float(datos_factura["monto"]),
+                "moneda": "PES",
+                "ctz": 1,
+                "tipoDocRec": datos_factura["doc_tipo"],     # p.ej. 80=CUIT, 96=DNI (ajustá según tu caso)
+                "nroDocRec": datos_factura["doc_nro"],  
+                "tipoCodAut": "E",
+                "codAut": datos_factura["cae"]
+            }
+            
         }
         
-    }
+        # Definimos el nombre del PDF (Se utiliza "titular" + "cbte_fecha" para fácil distinción del archivo)
+        nombre_pdf = f"{datos_factura['titular']}_{datos_factura['cbte_fecha']}.pdf"
+        
+        # Ruta del "template_json" el cual se utiliza cómo guía para ubicación de elementos en Factura B original
+        template_json = Path('/home/facu/Proyecto Coop. San Pablo/deploy/Scripts/facturaB_template.json').resolve()
+        
+        drive_service = get_DriveService()
+        generar_pdf_factura(drive_service, datos, nombre_pdf, datos_factura)
     
-    # Definimos el nombre del PDF (Se utiliza "titular" + "cbte_fecha" para fácil distinción del archivo)
-    nombre_pdf = f"{datos_factura['titular']}_{datos_factura['cbte_fecha']}.pdf"
-    
-    # Ruta del "template_json" el cual se utiliza cómo guía para ubicación de elementos en Factura B original
-    template_json = Path('/home/facu/Proyecto Coop. San Pablo/deploy/Scripts/facturaB_template.json').resolve()
-    
-    drive_service = get_DriveService()
-    generar_pdf_factura(drive_service, datos, nombre_pdf, datos_factura)
-    
+    except Exception as e:
+        logger.exception('Error armando PDF Factura A')    
+        
+        notificate_error(
+            subject="⚠️ Error armando PDF Factura A",
+            body_html=f"""
+            <h3>Error armando PDF Factura A</h3>
+            <b>Error:</b> {str(e)}<br><br>
+            <pre>{traceback.format_exc()}</pre>
+            """
+        )
+        raise
 
 
-
-# =======================
-# ====== EJECUCIÓN ======
-# =======================
 

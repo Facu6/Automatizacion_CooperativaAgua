@@ -4,6 +4,9 @@ import json, base64
 import logging
 import os
 import calendar
+import sys
+import traceback
+
 from datetime import datetime
 from pathlib import Path
 from reportlab.pdfgen import canvas
@@ -25,9 +28,10 @@ from google.auth.transport.requests import Request
 
 
 
+
+sys.path.append('/opt/project/app')
+from notificacionError import notificate_error                    # Función para notificar alerta de error a gmail "automatizar.clientes@gmail.com"
 from Estructura_PDFfactura import generar_factura_desde_template
-
-
 
 
 # =============================
@@ -58,31 +62,14 @@ if not logger.handlers:
 # ==========================
 # ====== DATOS EMISOR ======
 # ==========================
-datos_emisor = {
-    # TESTEO
-    "emisor_razon": "ANGIE NOELIA SIELI",
-    "emisor_dom_comercial": "Salvador Civit 1300 - Las Heras, Mendoza",
-    "emisor_cuit": "27-34771276-6",
-    "emisor_iibb": "0755774",
-    "emisor_inicio_act": "02/02/2017",
-    "emisor_cond_iva": "IVA Responsable Inscripto"
-    
-    # FINALES
-    # "emisor_razon": "COOPERATIVA SAN PABLO",
-    # "emisor_dom_comercial": "Salvador Civit 1300 - Las Heras, Mendoza",
-    # "emisor_cuit": "30-65921346-6",
-    # "emisor_iibb": "0755774",
-    # "emisor_inicio_act": "02/02/2017",
-    # "emisor_cond_iva": "IVA Responsable Inscripto"
-}
+load_dotenv()
 
+datos_emisor = json.loads(os.getenv('DATOS_EMISOR'))
 
 
 # ===============================================
 # ======== FUNCIÓN CONEXIÓN GOOGLE DRIVE ========
 # ===============================================
-load_dotenv()
-
 
 # Ruta base del proyecto (../ desde Scripts)
 BASE_DIR = Path(__file__).resolve().parents[1]  
@@ -93,7 +80,7 @@ token_path = BASE_DIR/ 'Claves' / 'token_drive.json'
 # CREDENTIALS_JSON_B64 = os.getenv('GOOGLE_CREDENTIALS_JSON_BASE64')    # Para VPS
 # CREDENTIALS_JSON = os.getenv('GOOGLE_CREDS')
 GOOGLE_DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file']
-folder_id = '1UdiCA10ScwHfNXBCnl-IfSmfyShvcRLd'
+folder_id = os.getenv('FOLDER_ID_FACTURAS_B')
 
 
 
@@ -740,152 +727,101 @@ def armar_datos_pdf_B(datos_factura: dict, datos_emisor: dict):
     """
     Devuelve el diccionario final para el PDF factura.
     """
+    logging.info('[FACTURA B] Ingresando a función "armar_datos_pdf_B"')
     
-    
-    datos = {
-        # Encabezado / Emisor
-        'tipo_cmp_letra': letra_por_tipo_cbte(datos_factura['cbte_tipo']), 'codigo_cmp': datos_factura["cbte_tipo"],
-        'emisor_razon':  datos_emisor['emisor_razon'],
-        'emisor_dom_comercial': datos_emisor['emisor_dom_comercial'],
-        'emisor_cuit': datos_emisor['emisor_cuit'],
-        'emisor_iibb': datos_emisor['emisor_iibb'],
-        'emisor_inicio_act': datos_emisor['emisor_inicio_act'],
-        'emisor_cond_iva': datos_emisor['emisor_cond_iva'],
-        'pto_vta': datos_factura['pto_vta'], 'nro_cmp': datos_factura["cbte_num"],
-        'fecha_emision': formatear_fecha(datos_factura['cbte_fecha']),
-        
-        # Receptor 
-        'receptor_nombre': datos_factura['titular'],
-        'receptor_domicilio': datos_factura['domicilio'],
-        'receptor_iva': datos_factura['condIva'],
-        
-        # Operación
-        'condicion_venta': 'Otra',
-        "periodo_desde": formatear_fecha(datos_factura['periodo_desde']),
-        "periodo_hasta": formatear_fecha(datos_factura['periodo_hasta']),
-        "vto_pago": formatear_fecha(datos_factura['vto_pago']),
+    try:
+        datos = {
+            # Encabezado / Emisor
+            'tipo_cmp_letra': letra_por_tipo_cbte(datos_factura['cbte_tipo']), 'codigo_cmp': datos_factura["cbte_tipo"],
+            'emisor_razon':  datos_emisor['emisor_razon'],
+            'emisor_dom_comercial': datos_emisor['emisor_dom_comercial'],
+            'emisor_cuit': datos_emisor['emisor_cuit'],
+            'emisor_iibb': datos_emisor['emisor_iibb'],
+            'emisor_inicio_act': datos_emisor['emisor_inicio_act'],
+            'emisor_cond_iva': datos_emisor['emisor_cond_iva'],
+            'pto_vta': datos_factura['pto_vta'], 'nro_cmp': datos_factura["cbte_num"],
+            'fecha_emision': formatear_fecha(datos_factura['cbte_fecha']),
+            
+            # Receptor 
+            'receptor_nombre': datos_factura['titular'],
+            'receptor_domicilio': datos_factura['domicilio'],
+            'receptor_iva': datos_factura['condIva'],
+            
+            # Operación
+            'condicion_venta': 'Otra',
+            "periodo_desde": formatear_fecha(datos_factura['periodo_desde']),
+            "periodo_hasta": formatear_fecha(datos_factura['periodo_hasta']),
+            "vto_pago": formatear_fecha(datos_factura['vto_pago']),
 
-        # Detalle
-        'items': [
-            {'descripcion': (
-                "CARGO FIJO MAXIMO ASIGNADO\n"
-                "DEL SERVICIO DEL AGUA POTABLE\n"
-                f"USUARIO {datos_factura['titular']}\n"
-                f"DOMICILIO {datos_factura['domicilio']}\n"
-                f"PERIODO {datos_factura['mes']} {datos_factura['anio']}\n"
-                f"PAGADO POR {datos_factura.get('entidad', 'NO ESPECIFICADO')}"
-            ),
-            'cantidad': datos_factura['detalle_unitario'][0]['cantidad_m3'],
-            'precio_unit': datos_factura['detalle_unitario'][0]['costo_unitario'],  
-            'unidadMedida': "m3",
-            'bonif': 0.0,               # AJUSTAR
-            'subtotal': as_float(datos_factura["monto"])}     
-        ],
-        
-        # Totales
-        'imp_subtotal': as_float(datos_factura["monto"]),     
-        'imp_trib': 0.00,               
-        'imp_total': as_float(datos_factura["monto"]),          
-        'iva_contenido': datos_factura['imp_iva'],
-        
-        # Autorización
-        'cae': datos_factura["cae"],
-        'cae_vto': formatear_fecha(datos_factura["cae_vto"]),
-        
-        # Payload QR AFIP (¡ajustá con tus datos reales!)
-        "qr_payload": {
-            "ver": 1,                                   # ¿A QUÉ HACE REFERENCIA?
-            "fecha": formatear_fecha_qr(datos_factura["cbte_fecha"]),
-            "cuit": formatear_cuit_qr(datos_emisor["emisor_cuit"]),                        # ¿CUIT DE EMISOR O RECEPTOR?
-            "ptoVta": datos_factura["pto_vta"],
-            "tipoCmp": datos_factura["cbte_tipo"],        # 11 = Factura C
-            "nroCmp": datos_factura["cbte_num"],
-            "importe": as_float(datos_factura["monto"]),
-            "moneda": "PES",
-            "ctz": 1,
-            "tipoDocRec": datos_factura["doc_tipo"],     # p.ej. 80=CUIT, 96=DNI (ajustá según tu caso)
-            "nroDocRec": datos_factura["doc_nro"],  
-            "tipoCodAut": "E",
-            "codAut": datos_factura["cae"]
+            # Detalle
+            'items': [
+                {'descripcion': (
+                    "CARGO FIJO MAXIMO ASIGNADO\n"
+                    "DEL SERVICIO DEL AGUA POTABLE\n"
+                    f"USUARIO {datos_factura['titular']}\n"
+                    f"DOMICILIO {datos_factura['domicilio']}\n"
+                    f"PERIODO {datos_factura['mes']} {datos_factura['anio']}\n"
+                    f"PAGADO POR {datos_factura.get('entidad', 'NO ESPECIFICADO')}"
+                ),
+                'cantidad': datos_factura['detalle_unitario'][0]['cantidad_m3'],
+                'precio_unit': datos_factura['detalle_unitario'][0]['costo_unitario'],  
+                'unidadMedida': "m3",
+                'bonif': 0.0,               # AJUSTAR
+                'subtotal': as_float(datos_factura["monto"])}     
+            ],
+            
+            # Totales
+            'imp_subtotal': as_float(datos_factura["monto"]),     
+            'imp_trib': 0.00,               
+            'imp_total': as_float(datos_factura["monto"]),          
+            'iva_contenido': datos_factura['imp_iva'],
+            
+            # Autorización
+            'cae': datos_factura["cae"],
+            'cae_vto': formatear_fecha(datos_factura["cae_vto"]),
+            
+            # Payload QR AFIP (¡ajustá con tus datos reales!)
+            "qr_payload": {
+                "ver": 1,                                   # ¿A QUÉ HACE REFERENCIA?
+                "fecha": formatear_fecha_qr(datos_factura["cbte_fecha"]),
+                "cuit": formatear_cuit_qr(datos_emisor["emisor_cuit"]),                        # ¿CUIT DE EMISOR O RECEPTOR?
+                "ptoVta": datos_factura["pto_vta"],
+                "tipoCmp": datos_factura["cbte_tipo"],        # 11 = Factura C
+                "nroCmp": datos_factura["cbte_num"],
+                "importe": as_float(datos_factura["monto"]),
+                "moneda": "PES",
+                "ctz": 1,
+                "tipoDocRec": datos_factura["doc_tipo"],     # p.ej. 80=CUIT, 96=DNI (ajustá según tu caso)
+                "nroDocRec": datos_factura["doc_nro"],  
+                "tipoCodAut": "E",
+                "codAut": datos_factura["cae"]
+            }
+            
         }
         
-    }
-    
-    logger.info(f'[IVA CONTENIDO] {datos["iva_contenido"]}')
-    
-    # Definimos el nombre del PDF (Se utiliza "titular" + "cbte_fecha" para fácil distinción del archivo)
-    nombre_pdf = f"{datos_factura['titular']}_{datos_factura['cbte_fecha']}.pdf"
-    
-    # Ruta del "template_json" el cual se utiliza cómo guía para ubicación de elementos en Factura A original
-    # template_json = Path('/home/facu/Proyecto Coop. San Pablo/deploy/Scripts/facturaA_template.json').resolve()
-    
-    drive_service = get_DriveService()
-    generar_pdf_factura(drive_service, datos, nombre_pdf, datos_factura)
-    
+        logger.info(f'[IVA CONTENIDO] {datos["iva_contenido"]}')
+        
+        # Definimos el nombre del PDF (Se utiliza "titular" + "cbte_fecha" para fácil distinción del archivo)
+        nombre_pdf = f"{datos_factura['titular']}_{datos_factura['cbte_fecha']}.pdf"
+        
+        # Ruta del "template_json" el cual se utiliza cómo guía para ubicación de elementos en Factura A original
+        # template_json = Path('/home/facu/Proyecto Coop. San Pablo/deploy/Scripts/facturaA_template.json').resolve()
+        
+        drive_service = get_DriveService()
+        generar_pdf_factura(drive_service, datos, nombre_pdf, datos_factura)
+        
+    except Exception as e:
+        logging.exception("Error armando PDF de Factura B")
+
+        notificate_error(
+            subject="⚠️ Error armando PDF Factura B",
+            body_html=f"""
+            <h3>Error armando PDF Factura B</h3>
+            <b>Error:</b> {str(e)}<br><br>
+            <pre>{traceback.format_exc()}</pre>
+            """
+        )
+
+        raise
 
 
-
-# =======================
-# ====== EJECUCIÓN ======
-# =======================
-
-
-# if __name__ == "__main__":
-#     datos = {
-#         # Encabezado / emisor
-#         "tipo_cmp_letra": "C", "codigo_cmp": 11,
-#         "emisor_razon": "COOPERATIVA SAN PABLO",
-#         "emisor_dom_comercial": "Salvador Civit 1300 - Las Heras, Mendoza",
-#         "emisor_cuit": "30-65921346-6",
-#         "emisor_iibb": "0755774",
-#         "emisor_inicio_act": "02/02/2017",
-#         "pto_vta": 1, "nro_cmp": 194,
-#         "fecha_emision": "09/09/2025",
-
-#         # Receptor
-#         "receptor_nombre": "SIELI ANGIE NOELIA",
-#         "receptor_domicilio": "Bº Oha Mzna A Casa 3 - Luzuriaga, Mendoza",
-#         "receptor_iva": "Responsable Monotributo",
-
-#         # Operación
-#         "condicion_venta": "Otros medios de pago electrónico",
-#         "periodo_desde": "09/09/2025",
-#         "periodo_hasta": "09/09/2025",
-#         "vto_pago": "09/09/2025",
-
-#         # Detalle
-#         "items": [
-#             {"descripcion": "A cuenta honorarios profesionales",
-#              "cantidad": 1.00, "precio_unit": 490000.00, "bonif": 0.0, "subtotal": 490000.00}
-#         ],
-
-#         # Totales (para C no hay IVA discriminado; si usás A/B, sumá IVA/tributos aparte)
-#         "imp_subtotal": 490000.00,
-#         "imp_trib": 0.00,
-#         "imp_total": 490000.00,
-
-#         # Autorización
-#         "cae": "75386277453619",
-#         "cae_vto": "20251003",
-
-#         # Payload QR AFIP (¡ajustá con tus datos reales!)
-#         "qr_payload": {
-#             "ver": 1,
-#             "fecha": "20251003",
-#             "cuit": 27347712766,
-#             "ptoVta": 1,
-#             "tipoCmp": 11,        # 11 = Factura C
-#             "nroCmp": 194,
-#             "importe": 490000.00,
-#             "moneda": "PES",
-#             "ctz": 1,
-#             "tipoDocRec": 96,     # p.ej. 80=CUIT, 96=DNI (ajustá según tu caso)
-#             "nroDocRec": 30659213,  # ajustar
-#             "tipoCodAut": "E",
-#             "codAut": 75386277453619
-#         }
-#     }
-
-#     salida = Path("/home/facu/Proyecto Coop. San Pablo/deploy/ARCAFactura.pdf").resolve()
-#     generar_pdf_factura(salida, datos)
-#     print("OK ->", salida)

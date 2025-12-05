@@ -1,10 +1,43 @@
-import cv2, re, pytesseract, pdfplumber, os
+import cv2
+import re
+import pytesseract
+import pdfplumber
+import os
+import logging
 import numpy as np
+
+from pathlib import Path
 from pytesseract import Output
 from PIL import Image, ImageDraw
 
 # Ruta local al ejecutable de Tesseract en servicio Easypanel (usado por pytesseract)
 pytesseract.pytesseract.tesseract_cmd = "/usr/bin/tesseract"
+
+
+
+# =============================
+# === CONFIGURACIÓN LOGGING ===
+# =============================
+LOGS_DIR = Path('Logs')
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = LOGS_DIR / 'LecturasComprobantesPago_Usuarios.log'
+
+logger = logging.getLogger('LECTURA COMP. USUARIOS')
+logger.setLevel(logging.INFO)
+
+# Evita duplicar handlers si se importa varias veces
+if not logger.handlers:
+    fh = logging.FileHandler(LOG_FILE, encoding='utf-8')
+    ch = logging.StreamHandler() # Consola
+    fmt = logging.Formatter('%(asctime)s | %(levelname)s | '
+        '%(filename)s:%(lineno)d | %(funcName)s | '
+        '%(message)s')
+    fh.setFormatter(fmt)
+    ch.setFormatter(fmt)  
+    logger.addHandler(fh)
+    logger.addHandler(ch)
+    
+
 
 # Diccionario global donde se van guardando los datos parseados del comprobante
 datos_comprobante = {
@@ -37,7 +70,6 @@ def seleccionar_deteccion_image(image_path):
     # == BNA ==
     try:
         if detectar_entidad_imageBNA(image_path):
-            print('INGRESANDO BNA')
             return datos_comprobante
     except ValueError as e:
         # “No es BNA”: guardamos el primer error para contexto
@@ -50,7 +82,6 @@ def seleccionar_deteccion_image(image_path):
     # == Mercado Pago ==
     try:
         if detectar_entidad_imageMP(image_path):
-            print('INGRESANDO MP')
             return datos_comprobante
     except ValueError as e:
         # “No es MP: guardamos el primer error para contexto
@@ -63,7 +94,6 @@ def seleccionar_deteccion_image(image_path):
     # == Galicia ==
     try:
         if detectar_entidad_imageGalicia(image_path):
-            print('INGRESANDO GALICIA')
             return datos_comprobante
     except ValueError as e:
         # “No es Galicia: guardamos el primer error para contexto
@@ -76,7 +106,6 @@ def seleccionar_deteccion_image(image_path):
     # == MODO-SUPERVIELLE ==
     try:
         if detectar_entidad_imageModoSupervielle(image_path):
-            print('INGRESANDO MODO-SUPERVIELLE')
             return datos_comprobante
     except ValueError as e:
         first_err = first_err or e
@@ -87,7 +116,6 @@ def seleccionar_deteccion_image(image_path):
     # == BRUBANK ==
     try:
         if detectar_entidad_imageBrubank(image_path):
-            print('INGRESANDO BRUBANK')
             return datos_comprobante
     except ValueError as e:
         first_err = first_err or e
@@ -113,7 +141,8 @@ def detectar_entidad_imageBNA(image_path, proporcion_alto=0.20):
     - Si detecta, guarda 'Entidad' y delega a ocr_image_BNA para extraer campos.
     """
     try:
-        print('INGRESANDO BNA 2')
+        
+        logger.info('[DETECCIÓN IMAGENES] INGRESANDO BNA')
         # Cargar imagen
         imagen = cv2.imread(image_path)
         alto, ancho = imagen.shape[:2]
@@ -147,13 +176,12 @@ def detectar_entidad_imageBNA(image_path, proporcion_alto=0.20):
 
         # Normaliza a mayúsculas y filtra caracteres ajenos
         entidad = re.sub(r"[^A-Z+]", "", raw.upper())
-        print(f'ENTIDAD BNA: {entidad}')
         
         # Si se detecta BNA/BNA+ se delega la extracción de campos
         if entidad in ('BNA', 'BNA+'):
             datos_comprobante['Entidad'] = entidad
             datos_comprobanteFinal = ocr_image_BNA(image_path)
-            print(datos_comprobanteFinal)
+            logger.info(f'[DATOS BNA] -> {datos_comprobanteFinal}')
             return datos_comprobanteFinal
         else:
             # Señal para el caller principal: este detector no matchea
@@ -201,34 +229,34 @@ def ocr_image_BNA(image_path):
     nombre_destinatario_line = re.search(pat_dest, texto, re.IGNORECASE)
     nombre_destinatario = nombre_destinatario_line.group(1).strip()
     nombre_destinatario = capitalizar_cada_palabra(nombre_destinatario)
-    print(f'[IMAGE] Destinatario ---> {nombre_destinatario}')
+    logger.info(f'[IMAGE] Destinatario ---> {nombre_destinatario}')
     
     # CUIT destinatario
     cuit_destinatario_line = re.search(pat_cuit, texto, re.IGNORECASE)
     cuit_destinatario = cuit_destinatario_line.group(1).strip()
-    print(f'[IMAGE] CUIT Destinatario ---> {cuit_destinatario}')
+    logger.info(f'[IMAGE] CUIT Destinatario ---> {cuit_destinatario}')
     
     # Monto (parte numérica)
     monto_line = re.search(pat_monto, texto, re.IGNORECASE)
     monto = monto_line.group(1).strip()
     monto = normalizar_monto(monto)
-    print(f'[IMAGE] Monto ---> {monto}')
+    logger.info(f'[IMAGE] Monto ---> {monto}')
     
     # Alias (si existe)
     alias_destinatario_line = re.search(pat_alias, texto, re.IGNORECASE)
     alias_destinatario = alias_destinatario_line.group(1).strip()
-    print(f'[IMAGE] Alias ---> {alias_destinatario}')
+    logger.info(f'[IMAGE] Alias ---> {alias_destinatario}')
     
     # Banco destinatario (usa el patrón con lookahead negativo)
     banco_destinatario_line = pat_banco.search(texto)
-    print(f'[IMAGE] Banco Destinatario1 ---> {banco_destinatario_line}')
+    logger.info(f'[IMAGE] Banco Destinatario1 ---> {banco_destinatario_line}')
     banco_destinatario = banco_destinatario_line.group(1).strip() if banco_destinatario_line else '-'
-    print(f'[IMAGE] Banco Destinatario2 ---> {banco_destinatario}')
+    logger.info(f'[IMAGE] Banco Destinatario2 ---> {banco_destinatario}')
     
     # Motivo
     motivo_line = re.search(pat_motivo, texto, re.IGNORECASE)
     motivo = motivo_line.group(1).strip()
-    print(f'[IMAGE] Motivo ---> {motivo}')
+    logger.info(f'[IMAGE] Motivo ---> {motivo}')
     
     # Nº de transacción: busca el rótulo y toma la primera línea no vacía que le sigue
     nro_transaccion_line = re.search(pat_num_tx, texto, re.IGNORECASE)
@@ -238,13 +266,13 @@ def ocr_image_BNA(image_path):
         if linea:
             break
     nro_transaccion = linea.strip().replace(')', 'J')  # corrección visual típica
-    print(f'[IMAGE] N° Transacción ---> {nro_transaccion}')
+    logger.info(f'[IMAGE] N° Transacción ---> {nro_transaccion}')
     
     # Fecha transferencia
     fecha_transferencia_line = re.search(pat_fecha, texto, re.IGNORECASE)
     fecha_transferencia = fecha_transferencia_line.group(1).strip()
     fecha = normalizar_fecha(fecha_transferencia)
-    print(f'[IMAGE] Fecha Transferencia ---> {fecha}')
+    logger.info(f'[IMAGE] Fecha Transferencia ---> {fecha}')
     
     # Mapeo al diccionario global
     datos_comprobante['Fecha'] = fecha
@@ -273,6 +301,7 @@ def detectar_entidad_imageMP(image_path, proporcion_alto=0.14):
     - Normaliza el texto y verifica la presencia de MERCADO...PAGO (tolerante).
     - Si detecta, guarda 'Entidad' y delega a ocr_image_MP.
     """
+    logger.info('[DETECCIÓN IMAGENES] INGRESANDO MERCADO PAGO')
     
     try:  
         # Cargar imagen y obtener dimensiones
@@ -319,6 +348,9 @@ def detectar_entidad_imageMP(image_path, proporcion_alto=0.14):
         texto = re.sub(r'\s+', ' ', texto).strip()
         texto_sin = texto.replace(' ', '')       # versión sin espacios (MERCADOPAGO / MERCADOSYPAGO)
         
+        # Inicializamos "entidad"
+        entidad = None
+        
         # Patrón con tolerancia a texto intermedio (hasta 10 letras)
         pat = re.compile(r'MERCADO\s*[A-Z]{0,10}\s*PAGO')
         if pat.search(texto) or ('MERCADOPAGO' in texto_sin) or ('MERCADOSYPAGO' in texto_sin):
@@ -329,6 +361,7 @@ def detectar_entidad_imageMP(image_path, proporcion_alto=0.14):
         if entidad == 'Mercado Pago':
             datos_comprobante['Entidad'] = entidad
             datos_comprobanteFinal = ocr_image_MP(image_path)
+            logger.info(f'[DATOS MERCADO PAGO] -> {datos_comprobanteFinal}')
             return datos_comprobanteFinal
         else:
             # Señal para el caller principal: este detector no matchea
@@ -415,24 +448,24 @@ def ocr_image_MP(image_path):
             if m2:
                 monto = m2.group(1).strip()
                 monto = normalizar_monto(monto)
-    print(f'[IMAGE] Monto: {monto}')
+    logger.info(f'[IMAGE] Monto: {monto}')
     
     # Motivo (línea con "Motivo: ...")
     m_motivo = re.search(pat_motivo, texto_norm, re.IGNORECASE)
     motivo = m_motivo.group(1).strip() if m_motivo else ''
-    print(f'[IMAGE] Motivo _---> {motivo}')
+    logger.info(f'[IMAGE] Motivo _---> {motivo}')
     
     # Fecha del encabezado
     m_fecha = pat_fecha.search(texto_norm)
     fecha = m_fecha.group(1).strip()
-    print('FECHA')
+    logger.info('FECHA')
     fecha = normalizar_fecha(fecha)
-    print(f'[IMAGE] Fecha: {fecha}')
+    logger.info(f'[IMAGE] Fecha: {fecha}')
     
     # Bloque "De" (remitente): nombre + CUIT + CVU
     de_nombre = de_cuit = de_cvu = ''
     m_de = pat_de.search(texto_norm)
-    print(f'M_DE: {m_de}')
+    logger.info(f'M_DE: {m_de}')
     if m_de:
         bloque_de = m_de.group(1).strip()
         
@@ -455,9 +488,9 @@ def ocr_image_MP(image_path):
         m = re.search(pat_cvu, bloque_de, re.IGNORECASE)
         if m:
             de_cvu = m.group(1).strip()
-        print(f'[IMAGE] Remitente: {nombre_remitente}')
-        print(f'[IMAGE] CUIT Remitente: {de_cuit}')
-        print(f'[IMAGE] CVU Remitente: {de_cvu}')
+        logger.info(f'[IMAGE] Remitente: {nombre_remitente}')
+        logger.info(f'[IMAGE] CUIT Remitente: {de_cuit}')
+        logger.info(f'[IMAGE] CVU Remitente: {de_cvu}')
         
     # Bloque "Para" (destinatario): nombre + CUIT + Banco + CBU
     para_nombre = para_cuit = para_banco = para_cbu = ''
@@ -481,15 +514,15 @@ def ocr_image_MP(image_path):
             para_banco = re.sub(r'[^A-Za-zÁÉÍÓÚÑ ]+', '', linea_banco).strip()
         m = re.search(pat_cbu, bloque_para, re.IGNORECASE)
         if m: para_cbu = m.group(1).strip()
-        print(f'[IMAGE] Destinatario: {para_nombre}')
-        print(f'[IMAGE] CUIT Destinatario: {para_cuit}')
-        print(f'[IMAGE] Banco Destinatario: {para_banco}')
-        print(f'[IMAGE] CBU Destinatario: {para_cbu}')
+        logger.info(f'[IMAGE] Destinatario: {para_nombre}')
+        logger.info(f'[IMAGE] CUIT Destinatario: {para_cuit}')
+        logger.info(f'[IMAGE] Banco Destinatario: {para_banco}')
+        logger.info(f'[IMAGE] CBU Destinatario: {para_cbu}')
         
     # Nº de operación MP
     m = re.search(pat_nroop, texto_norm, re.IGNORECASE)
     nro_operacion = m.group(1).strip()
-    print(f'[IMAGE] Número Operación: {nro_operacion}')
+    logger.info(f'[IMAGE] Número Operación: {nro_operacion}')
     
     # Código de identificación
     m = re.search(pat_codigo, texto_norm, re.IGNORECASE)
@@ -497,7 +530,7 @@ def ocr_image_MP(image_path):
         codigo_ident = m.group(1).strip()
     else:
         codigo_ident = '-'
-    print(f'[IMAGE] Código Identificación: {codigo_ident}')
+    logger.info(f'[IMAGE] Código Identificación: {codigo_ident}')
     
     # Mapeo al diccionario global (campos finales para Sheets)
     datos_comprobante['Fecha'] = fecha
@@ -522,6 +555,8 @@ def ocr_image_MP(image_path):
 # ===============================
 # Detección de entidad en comprobantes Galicia
 def detectar_entidad_imageGalicia(image_path, proporcion_alto=0.08):
+    
+    logger.info('[DETECCIÓN IMAGENES] INGRESANDO GALICIA')
     
     try:
         # Cargar imagen y obtener dimensiones
@@ -579,6 +614,8 @@ def detectar_entidad_imageGalicia(image_path, proporcion_alto=0.08):
         if entidad == 'Galicia':
             datos_comprobante['Entidad'] = entidad
             datos_comprobanteFinal = ocr_image_Galicia(image_path)
+            
+            logger.info(f'[DATOS GALICIA] -> {datos_comprobanteFinal}')
             return datos_comprobanteFinal
         
         # Señal para el caller principal: este detector no matchea
@@ -595,146 +632,154 @@ def detectar_entidad_imageGalicia(image_path, proporcion_alto=0.08):
 # Extraer datos de comprobante Galicia
 def ocr_image_Galicia(image_path):
     
-    imagen = cv2.imread(image_path)
-    color_gris = cv2.cvtColor(imagen, cv2.COLOR_BGR2GRAY)
-    
-    # OCR general
-    cfg = r'--oem 3 --psm 6'
-    texto = pytesseract.image_to_string(color_gris, lang='spa', config=cfg)
-    texto = texto.replace('\r', '')
-    
-    # ===== PATRONES PRINCIPALES =====
-    # Monto 
-    pat_monto = r'[$S]?\s*([0-9]{1,3}(?:[.\s][0-9]{3})*(?:,[0-9]{2})?)'
-    
-    # Fecha
-    pat_fecha = re.compile(
-    r"(\d{1,2}[/-]\d{1,2}[/-]\d{4})"     
-    r"\s*(?:[:·•∙\.\-])\s*"              
-    r"(\d{1,2}[:.]\d{2})\s*(?:h|hs)?",   
-    re.IGNORECASE)
-    
-    # Bloque "De" 
-    pat_bloque_de = re.compile(r"(?mis)^\s*(?:[•\u2022·\-]|\d+|[eE])?\s*De\s*:?\s*\n(.+?)(?=^\s*(?:Para\s*:|Concepto\b|N[\?°ºo]\s*de\s*operaci[oó]n|\Z))")
-    # Patrones internos del bloque
-    pat_cuit = re.compile(r'(?mi)^\s*CUIT(?:\/?CUIL)?\s*:?\s*([\d\-]+)')
-    pat_cuenta_en = re.compile(r'(?mi)^\s*Cuenta\s+en\s+([^\n]+)')
-    
-    # Bloque "Para"
-    pat_bloque_para = re.compile(r"(?mis)^\s*(?:\d+\s+)?Para\s*:?\s*\n(.+?)(?=^\s*Concepto\b|^\s*N[\?°ºo]\s*de\s*operaci[oó]n|\Z)")
-    
-    pat_motivo = re.compile(r'(?mi)^\s*Concepto\s*\n\s*([^\n]+)')
-    pat_nroop = re.compile(r"(?mi)^\s*N[\?°ºo]?\s*de\s*operaci[oó]n\s*([0-9]+)")
-    pat_cuit = r'CUIT(?:\/?CUIL)?\s*:?\s*([\d\-]+)'
-    pat_cbu  = r'CBU\s*:?\s*([0-9]{10,22})'
-    
-    
-    # ==== EXTRACCIÓN ====
-    # Monto
-    monto = re.search(pat_monto, texto)
-    monto = monto.group(1).strip()
-    monto = normalizar_monto(monto)
-    print(f'- MONTO: {monto}')
-    
-    # Fecha
-    fecha = pat_fecha.search(texto)
-    fecha = f'{fecha.group(1)} {fecha.group(2)}'
-    fecha = normalizar_fecha(fecha)
-    print(f'- FECHA: {fecha}')
-    
-    # Bloque "De" (Remitente)
-    remitente_nombre = remitente_cuit  = cuentaBanco_remitente = ''
-    bloque_de = pat_bloque_de.search(texto)
-    if bloque_de:
+    try:
+        imagen = cv2.imread(image_path)
+        color_gris = cv2.cvtColor(imagen, cv2.COLOR_BGR2GRAY)
         
-        bloque_de1 = bloque_de.group(1).strip()
-        # Nombre
-        for l in bloque_de1.splitlines():
+        # OCR general
+        cfg = r'--oem 3 --psm 6'
+        texto = pytesseract.image_to_string(color_gris, lang='spa', config=cfg)
+        texto = texto.replace('\r', '')
+        
+        # ===== PATRONES PRINCIPALES =====
+        # Monto 
+        pat_monto = r'[$S]?\s*([0-9]{1,3}(?:[.\s][0-9]{3})*(?:,[0-9]{2})?)'
+        
+        # Fecha
+        pat_fecha = re.compile(
+        r"(\d{1,2}[/-]\d{1,2}[/-]\d{4})"     
+        r"\s*(?:[:·•∙\.\-])\s*"              
+        r"(\d{1,2}[:.]\d{2})\s*(?:h|hs)?",   
+        re.IGNORECASE)
+        
+        # Bloque "De" 
+        pat_bloque_de = re.compile(r"(?mis)^\s*(?:[•\u2022·\-]|\d+|[eE])?\s*De\s*:?\s*\n(.+?)(?=^\s*(?:Para\s*:|Concepto\b|N[\?°ºo]\s*de\s*operaci[oó]n|\Z))")
+        # Patrones internos del bloque
+        pat_cuit = re.compile(r'(?mi)^\s*CUIT(?:\/?CUIL)?\s*:?\s*([\d\-]+)')
+        pat_cuenta_en = re.compile(r'(?mi)^\s*Cuenta\s+en\s+([^\n]+)')
+        
+        # Bloque "Para"
+        pat_bloque_para = re.compile(r"(?mis)^\s*(?:\d+\s+)?Para\s*:?\s*\n(.+?)(?=^\s*Concepto\b|^\s*N[\?°ºo]\s*de\s*operaci[oó]n|\Z)")
+        
+        pat_motivo = re.compile(r'(?mi)^\s*Concepto\s*\n\s*([^\n]+)')
+        pat_nroop = re.compile(r"(?mi)^\s*N[\?°ºo]?\s*de\s*operaci[oó]n\s*([0-9]+)")
+        pat_cuit = r'CUIT(?:\/?CUIL)?\s*:?\s*([\d\-]+)'
+        pat_cbu  = r'CBU\s*:?\s*([0-9]{10,22})'
+        
+        
+        # ==== EXTRACCIÓN ====
+        # Monto
+        monto = re.search(pat_monto, texto)
+        monto = monto.group(1).strip()
+        monto = normalizar_monto(monto)
+        logger.info(f'- MONTO: {monto}')
+        
+        # Fecha
+        fecha = pat_fecha.search(texto)
+        fecha = f'{fecha.group(1)} {fecha.group(2)}'
+        fecha = normalizar_fecha(fecha)
+        logger.info(f'- FECHA: {fecha}')
+        
+        # Bloque "De" (Remitente)
+        remitente_nombre = remitente_cuit  = cuentaBanco_remitente = ''
+        bloque_de = pat_bloque_de.search(texto)
+        if bloque_de:
             
-            data = l.strip()
-            if re.match(r'(?i)^(cuit|cuil|cbu|cvu|cuenta\s+en|ca\b|cc\b)', data):
-                continue
+            bloque_de1 = bloque_de.group(1).strip()
+            # Nombre
+            for l in bloque_de1.splitlines():
+                
+                data = l.strip()
+                if re.match(r'(?i)^(cuit|cuil|cbu|cvu|cuenta\s+en|ca\b|cc\b)', data):
+                    continue
+                
+                remitente_nombre = data
+                remitente_nombre = capitalizar_cada_palabra(remitente_nombre)
+                logger.info(f'- REMITENTE NOMBRE: {remitente_nombre}')
+                break
+                
+            # Cuit
+            remitente_cuit = re.search(pat_cuit, bloque_de1)
+            remitente_cuit = remitente_cuit.group(1).strip()
+            logger.info(f'- REMITENTE CUIT: {remitente_cuit}')
             
-            remitente_nombre = data
-            remitente_nombre = capitalizar_cada_palabra(remitente_nombre)
-            print(f'- REMITENTE NOMBRE: {remitente_nombre}')
-            break
+            # Cuenta En...
+            cuentaBanco_remitente = pat_cuenta_en.search(bloque_de1)
+            cuentaBanco_remitente = cuentaBanco_remitente.group(1).strip()     
+            logger.info(f'- CUENTA REMITENTE: {cuentaBanco_remitente}')
             
-        # Cuit
-        remitente_cuit = re.search(pat_cuit, bloque_de1)
-        remitente_cuit = remitente_cuit.group(1).strip()
-        print(f'- REMITENTE CUIT: {remitente_cuit}')
-        
-        # Cuenta En...
-        cuentaBanco_remitente = pat_cuenta_en.search(bloque_de1)
-        cuentaBanco_remitente = cuentaBanco_remitente.group(1).strip()     
-        print(f'- CUENTA REMITENTE: {cuentaBanco_remitente}')
-        
-    # Bloque "Para" (Destinatario)
-    destinatario_nombre = destinatario_cuit = destinatario_cbu = destinatario_cuentaBanco = ''
-    bloque_para = pat_bloque_para.search(texto)
-    if bloque_para:
-        
-        bloque_para1 = bloque_para.group(1).strip()
-        # Nombre
-        for l in bloque_para1.splitlines():
+        # Bloque "Para" (Destinatario)
+        destinatario_nombre = destinatario_cuit = destinatario_cbu = destinatario_cuentaBanco = ''
+        bloque_para = pat_bloque_para.search(texto)
+        if bloque_para:
             
-            data = l.strip()
-            if re.match(r'(?i)^(cuit|cuil|cbu|cuenta\s+en|banco)\b', data):
-                continue
+            bloque_para1 = bloque_para.group(1).strip()
+            # Nombre
+            for l in bloque_para1.splitlines():
+                
+                data = l.strip()
+                if re.match(r'(?i)^(cuit|cuil|cbu|cuenta\s+en|banco)\b', data):
+                    continue
+                
+                destinatario_nombre = data
+                destinatario_nombre = capitalizar_cada_palabra(destinatario_nombre)
+                logger.info(f'- DESTINATARIO NOMBRE: {destinatario_nombre}')
+                break
             
-            destinatario_nombre = data
-            destinatario_nombre = capitalizar_cada_palabra(destinatario_nombre)
-            print(f'- DESTINATARIO NOMBRE: {destinatario_nombre}')
-            break
+            # Cuit
+            destinatario_cuit = re.search(pat_cuit, bloque_para1)
+            destinatario_cuit = destinatario_cuit.group(1).strip()
+            logger.info(f'- DESTINATARIO CUIT: {destinatario_cuit}')
+            
+            # CBU
+            destinatario_cbu = re.search(pat_cbu, bloque_para1)
+            destinatario_cbu = destinatario_cbu.group(1).strip()
+            logger.info(f'- DESTINATARIO CBU: {destinatario_cbu}')
+            
+            # Cuenta Banco
+            destinatario_cuentaBanco = re.search(pat_cuenta_en, bloque_para1)
+            destinatario_cuentaBanco = destinatario_cuentaBanco.group(1).strip()
+            logger.info(f'- DESTINATARIO CUENTA BANCO: {destinatario_cuentaBanco}')
         
-        # Cuit
-        destinatario_cuit = re.search(pat_cuit, bloque_para1)
-        destinatario_cuit = destinatario_cuit.group(1).strip()
-        print(f'- DESTINATARIO CUIT: {destinatario_cuit}')
+        # Motivo
+        motivo = pat_motivo.search(texto)
+        motivo = motivo.group(1).strip()
+        logger.info(f'- MOTIVO: {motivo}')
+            
+        # N° Operación
+        nro_operacion = pat_nroop.search(texto)
+        nro_operacion = nro_operacion.group(1).strip()
+        logger.info(f'- N° OPERACIÓN: {nro_operacion}')
         
-        # CBU
-        destinatario_cbu = re.search(pat_cbu, bloque_para1)
-        destinatario_cbu = destinatario_cbu.group(1).strip()
-        print(f'- DESTINATARIO CBU: {destinatario_cbu}')
         
-        # Cuenta Banco
-        destinatario_cuentaBanco = re.search(pat_cuenta_en, bloque_para1)
-        destinatario_cuentaBanco = destinatario_cuentaBanco.group(1).strip()
-        print(f'- DESTINATARIO CUENTA BANCO: {destinatario_cuentaBanco}')
-    
-    # Motivo
-    motivo = pat_motivo.search(texto)
-    motivo = motivo.group(1).strip()
-    print(f'- MOTIVO: {motivo}')
+        # ==== MAPEO AL DICCIONARIO GLOBAL (campos finales para Sheets) ==== 
+        datos_comprobante['Fecha'] = fecha
+        datos_comprobante['Monto'] = monto
+        datos_comprobante['Motivo'] = motivo
+        datos_comprobante['NombreRemitente'] = remitente_nombre
+        datos_comprobante['CuitRemitente'] = remitente_cuit
+        datos_comprobante['CVU_Remitente'] = None
+        datos_comprobante['NombreDestinatario'] = destinatario_nombre
+        datos_comprobante['CuitDestinatario'] = destinatario_cuit
+        datos_comprobante['BancoDestinatario'] = destinatario_cuentaBanco or '-'
+        datos_comprobante['CBU_Destinatario'] = destinatario_cbu
+        datos_comprobante['NroTransaccion'] = nro_operacion
         
-    # N° Operación
-    nro_operacion = pat_nroop.search(texto)
-    nro_operacion = nro_operacion.group(1).strip()
-    print(f'- N° OPERACIÓN: {nro_operacion}')
+        return datos_comprobante
     
-    
-    # ==== MAPEO AL DICCIONARIO GLOBAL (campos finales para Sheets) ==== 
-    datos_comprobante['Fecha'] = fecha
-    datos_comprobante['Monto'] = monto
-    datos_comprobante['Motivo'] = motivo
-    datos_comprobante['NombreRemitente'] = remitente_nombre
-    datos_comprobante['CuitRemitente'] = remitente_cuit
-    datos_comprobante['CVU_Remitente'] = None
-    datos_comprobante['NombreDestinatario'] = destinatario_nombre
-    datos_comprobante['CuitDestinatario'] = destinatario_cuit
-    datos_comprobante['BancoDestinatario'] = destinatario_cuentaBanco or '-'
-    datos_comprobante['CBU_Destinatario'] = destinatario_cbu
-    datos_comprobante['NroTransaccion'] = nro_operacion
-    
-    return datos_comprobante
-    
+    except Exception:
+        logger.error('Error en OCR Galicia', exc_info=True)
+        
+        # Propagamos contexto claro
+        raise
     
 # ========================================
 # ====== MANEJO DE MODO-SUPERVIELLE ======
 # ========================================
 # Detección de entidad en comprobantes Modo-Supervielle
 def detectar_entidad_imageModoSupervielle(image_path, proporcion_alto=0.05):
+    
+    logger.info('[DETECCIÓN IMAGENES] INGRESANDO MODO-SUPERVIELLE')
     
     try:
         # Cargar imagen
@@ -786,12 +831,21 @@ def detectar_entidad_imageModoSupervielle(image_path, proporcion_alto=0.05):
                 .replace("0","O"))
         texto = re.sub(r'[^A-Z ]', ' ', texto)   # deja solo letras/espacios
         entidad = re.sub(r'\s+', ' ', texto).strip()
+        logger.info(f'[ENTIDAD MODO-SUPERVIELLE] =========== \n{entidad}')
         entidad = capitalizar_cada_palabra(entidad)
+        logger.info(f'[ENTIDAD MODO-SUPERVIELLE2] =========== \n{entidad}')
         
         if entidad == 'Modo Supervielle':
+            logger.info(f'[ENTIDAD MODO-SUPERVIELLE]3 =========== \n{entidad}')
             datos_comprobante['Entidad'] = entidad
             datos_comprobanteFinal = ocr_image_ModoSupervielle(image_path)
+            
+            logger.info(f'[DATOS MODO-SUPERVIELLE] -> {datos_comprobanteFinal}')
             return datos_comprobanteFinal
+        
+        else:
+            # Señal para el caller principal: este detector no matchea
+            raise ValueError(f'No es MODO-SUPERVIELLE (detectado: "{entidad or raw.strip()}")')
     
     except ValueError:
         raise
@@ -802,89 +856,98 @@ def detectar_entidad_imageModoSupervielle(image_path, proporcion_alto=0.05):
 # Extraer datos de comprobante Modo-Supervielle     
 def ocr_image_ModoSupervielle(image_path):
 
-    # Abrir imagen
-    imagen1 = Image.open(image_path).convert('RGB')
-    w, h = imagen1.size
+    try:
+        # Abrir imagen
+        imagen1 = Image.open(image_path).convert('RGB')
+        w, h = imagen1.size
 
-    # Definir ROI para "Monto"
-    x0_rel, y0_rel = 0.15, 0.27
-    x1_rel, y1_rel = 0.80, 0.45
+        # Definir ROI para "Monto"
+        x0_rel, y0_rel = 0.15, 0.27
+        x1_rel, y1_rel = 0.80, 0.45
 
-    # Convertir a coordenadas absolutas
-    x0 = int(w * x0_rel)
-    y0 = int(h * y0_rel)
-    x1 = int(w * x1_rel)
-    y1 = int(h * y1_rel)
+        # Convertir a coordenadas absolutas
+        x0 = int(w * x0_rel)
+        y0 = int(h * y0_rel)
+        x1 = int(w * x1_rel)
+        y1 = int(h * y1_rel)
 
-    
-    # Recortar ROI
-    roi_imagen = imagen1.crop((x0, y0, x1, y1))
+        
+        # Recortar ROI
+        roi_imagen = imagen1.crop((x0, y0, x1, y1))
 
-    # Definir ROI para comprobante entero
-    x0_rel, y0_rel = 0.15, 0.0
-    x1_rel, y1_rel = 0.95, 0.9
+        # Definir ROI para comprobante entero
+        x0_rel, y0_rel = 0.15, 0.0
+        x1_rel, y1_rel = 0.95, 0.9
 
-    # Convertir a coordenadas absolutas
-    x0 = int(w * x0_rel)
-    y0 = int(h * y0_rel)
-    x1 = int(w * x1_rel)
-    y1 = int(h * y1_rel)
-
-
-    # Guarda imagen de depuración con recuadro rojo del ROI
-    overlay = imagen1.copy()
-    draw = ImageDraw.Draw(overlay)
-    draw.rectangle([x0, y0, x1, y1], outline=(255, 0, 0), width=5)
-    
-    # 5) Recortar ROI
-    roi = imagen1.crop((x0, y0, x1, y1))
-
-    # 6) Guardar archivos para descarga si hace falta
-    boxed_path = r"C:\Users\dispe\OneDrive\Documentos\Automatizar\Proyecto Coop. San Pablo\Comprobantes\Modo-Supervielle_ROI.jpg"
-    overlay.save(boxed_path, quality=95)
-    overlay.save(boxed_path, quality=95)
-
-    
-    cfg = "--oem 1 --psm 6 -c tessedit_char_blacklist=|~`' -c preserve_interword_spaces=1"
-    texto = pytesseract.image_to_string(roi, lang='spa', config=cfg)                
-
-    # Para Montos
-    cfg_monto = '--oem 1 --psm 7 -c tessedit_char_whitelist=0123456789.,$'
-    monto_raw = pytesseract.image_to_string(roi_imagen, lang='eng', config=cfg)
-    lineas_monto = [l.strip() for l in monto_raw.splitlines() if l.strip()]
-    monto_valor = lineas_monto[-1]
-    monto = normalizar_monto(monto_valor)
-    print(f'MONTO: {monto}')
+        # Convertir a coordenadas absolutas
+        x0 = int(w * x0_rel)
+        y0 = int(h * y0_rel)
+        x1 = int(w * x1_rel)
+        y1 = int(h * y1_rel)
 
 
-    # ==== EXTRACCIÓN ====
-    # Dividimos texto en líneas
-    lineas = [l.strip() for l in texto.splitlines() if l.strip()]
+        # Guarda imagen de depuración con recuadro rojo del ROI
+        overlay = imagen1.copy()
+        draw = ImageDraw.Draw(overlay)
+        draw.rectangle([x0, y0, x1, y1], outline=(255, 0, 0), width=5)
+        
+        # 5) Recortar ROI
+        roi = imagen1.crop((x0, y0, x1, y1))
 
-    # Búsqueda de valores en función de etiquetas
-    for i, linea in enumerate(lineas):
-        if 'Pagaste a' in linea and i+1 < len(lineas):
-            nombre_destinatario = lineas[i+1]
-            datos_comprobante['NombreDestinatario'] = capitalizar_cada_palabra(nombre_destinatario)
+        # 6) Guardar archivos para descarga si hace falta
+        boxed_path = r"C:\Users\dispe\OneDrive\Documentos\Automatizar\Proyecto Coop. San Pablo\Comprobantes\Modo-Supervielle_ROI.jpg"
+        overlay.save(boxed_path, quality=95)
+        overlay.save(boxed_path, quality=95)
 
-        if 'Fecha y Hora' in linea and i+1 < len(lineas):
-            fecha = lineas[i+1]
-            datos_comprobante['Fecha'] = normalizar_fecha(fecha)
+        
+        cfg = "--oem 1 --psm 6 -c tessedit_char_blacklist=|~` -c preserve_interword_spaces=1"
+        
+        texto = pytesseract.image_to_string(roi, lang='spa', config=cfg)                
 
-        if 'Comprobante de pago número' in linea and i+1 < len(lineas):
-            datos_comprobante['NroTransaccion'] = lineas[i+1]
+        # Para Montos
+        cfg_monto = '--oem 1 --psm 7 -c tessedit_char_whitelist=0123456789.,$'
+        monto_raw = pytesseract.image_to_string(roi_imagen, lang='eng', config=cfg)
+        lineas_monto = [l.strip() for l in monto_raw.splitlines() if l.strip()]
+        monto_valor = lineas_monto[-1]
+        monto = normalizar_monto(monto_valor)
+        logger.info(f'MONTO: {monto}')
 
-    if monto:
-        datos_comprobante['Monto'] = monto
 
-    return datos_comprobante
+        # ==== EXTRACCIÓN ====
+        # Dividimos texto en líneas
+        lineas = [l.strip() for l in texto.splitlines() if l.strip()]
 
+        # Búsqueda de valores en función de etiquetas
+        for i, linea in enumerate(lineas):
+            if 'Pagaste a' in linea and i+1 < len(lineas):
+                nombre_destinatario = lineas[i+1]
+                datos_comprobante['NombreDestinatario'] = capitalizar_cada_palabra(nombre_destinatario)
+
+            if 'Fecha y Hora' in linea and i+1 < len(lineas):
+                fecha = lineas[i+1]
+                datos_comprobante['Fecha'] = normalizar_fecha(fecha)
+
+            if 'Comprobante de pago número' in linea and i+1 < len(lineas):
+                datos_comprobante['NroTransaccion'] = lineas[i+1]
+
+        if monto:
+            datos_comprobante['Monto'] = monto
+
+        return datos_comprobante
+
+    except Exception:
+        logger.error('Error en OCR Modo-Supervielle', exc_info=True)
+        
+        # Propagamos contexto claro
+        raise
 
 # ===============================
 # ====== MANEJO DE BRUBANK ======
 # ===============================
 # Detección de entidad en comprobantes Brubank
 def detectar_entidad_imageBrubank(image_path, proporcion_alto=0.01):
+
+    logger.info('[DETECCIÓN IMAGENES] INGRESANDO BRUBANK')
 
     try:
         # Cargar imagen
@@ -931,6 +994,8 @@ def detectar_entidad_imageBrubank(image_path, proporcion_alto=0.01):
         if entidad == 'Brubank':
             datos_comprobante['Entidad'] = entidad
             datos_comprobanteFinal = ocr_image_Brubank(image_path)
+            
+            logger.info(f'[DATOS BRUBANK] -> {datos_comprobanteFinal}')
             return datos_comprobanteFinal
 
     except ValueError:
@@ -943,87 +1008,98 @@ def detectar_entidad_imageBrubank(image_path, proporcion_alto=0.01):
 # Extraer datos de comprobante Modo-Supervielle  
 def ocr_image_Brubank(image_path):
 
-    # Abrir imagen
-    imagen = cv2.imread(image_path)
-    alto, ancho = imagen.shape[:2]
+    try:    
+        # Abrir imagen
+        imagen = cv2.imread(image_path)
+        alto, ancho = imagen.shape[:2]
 
-    # Configuración general de OCR
-    cfg = "--oem 1 --psm 6 -c tessedit_char_blacklist=|~`' -c preserve_interword_spaces=1"
-
-    # ==== "MONTO" ====
-    # Definir ROI para "monto"
-    x0, y0 = int(ancho * 0.15), int(alto * 0.27)
-    x1, y1 = int(ancho * 0.80), int(alto * 0.45)
-
-    # Ajustes
-    margen = 90        # achica el ROI
-    despl_x, despl_y = 220, 180   # mueve a la derecha y abajo
-
-    # Aplicar margen
-    x0, y0 = x0 + margen, y0 + margen
-    x1, y1 = x1 - margen, y1 - margen
-
-    # Aplicar desplazamiento
-    x0, x1 = x0 + despl_x, x1 + despl_x
-    y0, y1 = y0 + despl_y, y1 + despl_y
-
-    # Recortar ROI
-    roi_monto = imagen[y0:y1, x0:x1]
-
-    # Configuración para "Monto"
-    cfg_monto = '--oem 1 --psm 7 -c tessedit_char_whitelist=0123456789.,$'
-    monto_raw = pytesseract.image_to_string(roi_monto, lang='eng', config=cfg_monto)
-    lineas_monto = [l.strip() for l in monto_raw.splitlines() if l.strip()]
-    monto_valor = lineas_monto[-1]
-    monto = normalizar_monto(monto_valor)
-    print(f'MONTO: {monto}')
+        # Configuración general de OCR
+        cfg = "--oem 1 --psm 6 -c tessedit_char_blacklist=|~` -c preserve_interword_spaces=1"
 
 
-    # ==== "TITULO (DESTINATARIO)" ====
-    # ROI para "Título"
-    x0, y0 = int(ancho * 0.36), int(alto * 0.25)
-    x1, y1 = int(ancho * 0.91), int(alto * 0.33)
-    roi_destinatario = imagen[y0:y1, x0:x1]
-    destinatario = pytesseract.image_to_string(roi_destinatario, lang="spa", config=cfg).strip()
-    destinatario = capitalizar_cada_palabra(destinatario)
-    print(f'DESTINATARIO: {destinatario}')
-    
+        # ==== "MONTO" ====
+        # Definir ROI para "monto"
+        x0, y0 = int(ancho * 0.15), int(alto * 0.27)
+        x1, y1 = int(ancho * 0.80), int(alto * 0.45)
 
-    # ==== "FECHA" ====
-    # ROI para "Fecha"
-    x0, y0 = int(ancho * 0.37), int(alto * 0.34)
-    x1, y1 = int(ancho * 0.92), int(alto * 0.42)
-    roi_fecha = imagen[y0:y1, x0:x1]
-    fecha = pytesseract.image_to_string(roi_fecha, lang='eng', config=cfg).strip()
-    fecha = normalizar_fecha(fecha)
-    print(f'FECHA: {fecha}')
+        # Ajustes
+        margen = 90        # achica el ROI
+        despl_x, despl_y = 220, 180   # mueve a la derecha y abajo
 
-    
-    
-    # ==== "NRO. TRANSACCIÓN" ====
-    # ROI para "Nro. Transacción"
-    x0, y0 = int(ancho * 0.37), int(alto * 0.54)
-    x1, y1 = int(ancho * 0.92), int(alto * 0.62)
-    roi_nroTransaccion = imagen[y0:y1, x0:x1]
-    nro_transaccion = pytesseract.image_to_string(roi_nroTransaccion, lang='eng', config=cfg).strip()
+        # Aplicar margen
+        x0, y0 = x0 + margen, y0 + margen
+        x1, y1 = x1 - margen, y1 - margen
 
+        # Aplicar desplazamiento
+        x0, x1 = x0 + despl_x, x1 + despl_x
+        y0, y1 = y0 + despl_y, y1 + despl_y
 
-    # Guarda imagen de depuración con recuadro rojo del ROI
-    # base, ext = os.path.splitext(image_path)
-    # dbg = imagen.copy()
-    # cv2.rectangle(dbg, (x0, y0), (x1, y1), (0, 0, 255), 3)
-    # cv2.imwrite(f'{base}_debug_roi{ext}', dbg)
+        # Recortar ROI
+        roi_monto = imagen[y0:y1, x0:x1]
+
+        # Configuración para "Monto"
+        cfg_monto = '--oem 1 --psm 7 -c tessedit_char_whitelist=0123456789.,$'
+        monto_raw = pytesseract.image_to_string(roi_monto, lang='eng', config=cfg_monto)
+        lineas_monto = [l.strip() for l in monto_raw.splitlines() if l.strip()]
+        monto_valor = lineas_monto[-1]
+        monto = normalizar_monto(monto_valor)
+        logger.info(f'MONTO: {monto}')
 
 
-    # ==== MAPEO AL DICCIONARIO GLOBAL (campos finales para Sheets) ==== 
-    datos_comprobante['Fecha'] = fecha
-    datos_comprobante['Monto'] = monto
-    datos_comprobante['NombreDestinatario'] = destinatario
-    datos_comprobante['NroTransaccion'] = nro_transaccion
+        # ==== "TITULO (DESTINATARIO)" ====
+        logger.info(f'Intentando leer "Destinatario" ---- BRUBANK')
+        # ROI para "Título"
+        x0, y0 = int(ancho * 0.36), int(alto * 0.25)
+        x1, y1 = int(ancho * 0.91), int(alto * 0.33)
+        logger.info(f'Intentando leer "Destinatario" ---- BRUBANK2')
+        roi_destinatario = imagen[y0:y1, x0:x1]
+        destinatario = pytesseract.image_to_string(roi_destinatario, lang="spa", config=cfg).strip()
+        logger.info(f'Intentando leer "Destinatario" ---- BRUBANK3')
+        destinatario = capitalizar_cada_palabra(destinatario)
+        logger.info(f'DESTINATARIO: {destinatario}')
+        
 
-    return datos_comprobante
-    
-    
+        # ==== "FECHA" ====
+        # ROI para "Fecha"
+        x0, y0 = int(ancho * 0.37), int(alto * 0.34)
+        x1, y1 = int(ancho * 0.92), int(alto * 0.42)
+        roi_fecha = imagen[y0:y1, x0:x1]
+        fecha = pytesseract.image_to_string(roi_fecha, lang='eng', config=cfg).strip()
+        fecha = normalizar_fecha(fecha)
+        logger.info(f'FECHA: {fecha}')
+
+        
+        
+        # ==== "NRO. TRANSACCIÓN" ====
+        # ROI para "Nro. Transacción"
+        x0, y0 = int(ancho * 0.37), int(alto * 0.54)
+        x1, y1 = int(ancho * 0.92), int(alto * 0.62)
+        roi_nroTransaccion = imagen[y0:y1, x0:x1]
+        nro_transaccion = pytesseract.image_to_string(roi_nroTransaccion, lang='eng', config=cfg).strip()
+
+
+        # Guarda imagen de depuración con recuadro rojo del ROI
+        # base, ext = os.path.splitext(image_path)
+        # dbg = imagen.copy()
+        # cv2.rectangle(dbg, (x0, y0), (x1, y1), (0, 0, 255), 3)
+        # cv2.imwrite(f'{base}_debug_roi{ext}', dbg)
+
+
+        # ==== MAPEO AL DICCIONARIO GLOBAL (campos finales para Sheets) ==== 
+        datos_comprobante['Fecha'] = fecha
+        datos_comprobante['Monto'] = monto
+        datos_comprobante['NombreDestinatario'] = destinatario
+        datos_comprobante['NroTransaccion'] = nro_transaccion
+
+        return datos_comprobante
+
+    except Exception:
+        logger.error('Error en OCR Brubank', exc_info=True)
+        
+        # Propagamos contexto claro
+        raise
+        
+        
 
 
 
